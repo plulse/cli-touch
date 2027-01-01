@@ -2,9 +2,9 @@
 
 An on-screen keyboard for KDE Plasma on Wayland (CachyOS), written in Blood. `README.md` says what it does, what each file is for and how to build it. CLI Launcher (`plulse/cli-launcher`), CLI Desktop (`plulse/cli-desktop`), CLI Keyboard (`plulse/cli-keyboard`), CLI Dictionary (`plulse/cli-dictionary`) and CLI GIFs (`plulse/cli-gifs`) are its siblings, each worked on in its own threads of the same project.
 
-## The same in all five apps
+## The same in all six apps
 
-CLI Launcher, CLI Desktop, CLI Keyboard, CLI Dictionary and CLI GIFs carry this part word for word. Change it in `plulse/cli-launcher` first, then start a thread for each of the other four apps to copy it.
+CLI Launcher, CLI Desktop, CLI Keyboard, CLI Dictionary, CLI GIFs and CLI Touch carry this part word for word. Change it in `plulse/cli-launcher` first, then start a thread for each of the other five apps to copy it.
 
 - **Pushing:** finished, tested commits go to `main` without asking. Push once per finished update, not after each step, and to one branch at a time, so that GitHub doesn't test the same code twice. Try things out on a separate branch. No pull requests unless asked, and never rewrite history or move a tag without asking.
 - **Versions:** up 0.1 for features, 0.0.1 for fixes. Nothing else.
