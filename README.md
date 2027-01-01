@@ -17,13 +17,24 @@ An on-screen keyboard for KDE Plasma on Wayland, made for a touchscreen with Cac
 
 Its two settings, the size and the page, are in `~/.config/cli-touch`. It has no internet access, and it remembers nothing that is typed.
 
+## Installing
+
+Download `cli-touch-<version>.tar.gz` from [Releases](https://github.com/plulse/cli-touch/releases/latest), then:
+
+    tar xf cli-touch-*.tar.gz
+    cli-touch/install.sh
+
+It installs for you only, in `~/.local`, and needs no password. To update, do the same with the newer file. `cli-touch/install.sh remove` takes it away.
+
+GitHub builds each release and signs a statement of which code it came from. To check that: `gh attestation verify cli-touch-*.tar.gz --repo plulse/cli-touch`.
+
 ## Building
 
     blood test
     BLOOD_CPU=generic blood build -o cli-touch
     ./install.sh
 
-`./install.sh remove` takes it away. Plasma only lets a program type if its `.desktop` file says so and gives its exact path, so it has to be installed to run.
+Plasma only lets a program type if its `.desktop` file says so and gives its exact path, so it has to be installed to run.
 
 ## Files
 

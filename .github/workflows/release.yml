@@ -1,0 +1,138 @@
+# Builds and publishes the version named in package.blood. It only runs when started by hand:
+# Actions tab > Release > Run workflow. If that version is already published, it only tests the build.
+name: Release
+on: workflow_dispatch
+permissions:
+  contents: read
+concurrency: release
+
+jobs:
+  # The same code is tested once. What it has passed on any branch counts, what is running is waited for, and otherwise it is tested here.
+  tested:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    permissions:
+      actions: read
+      contents: read
+    outputs:
+      test: ${{ steps.look.outputs.test }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: look
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          said=$(tools/tested.sh test)
+          echo "::notice::This code: $said"
+          case "$said" in
+            passed*) r=passed ;;
+            running*)
+              id=${said#running }
+              while :; do
+                s=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$id" --jq 'if .status == "completed" then .conclusion else "running" end' || echo running)
+                [ "$s" = running ] || break
+                sleep 10
+              done
+              [ "$s" = success ] || { echo "::error::Run $id did not pass, so nothing is released."; exit 1; }
+              r=passed ;;
+            *) r=run ;;
+          esac
+          echo "test=$r" >> "$GITHUB_OUTPUT"
+
+  test:
+    needs: tested
+    if: needs.tested.outputs.test == 'run'
+    uses: ./.github/workflows/test.yml
+
+  # Built alongside all that, to save time. Nothing is published unless everything passes.
+  build:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          set -eu
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.30/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version 0.0.30
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build, pack and install it
+        run: |
+          set -eu
+          V=$(sed -n 's/^ *version[ :=]*"\([0-9.]*\)".*/\1/p' package.blood | head -1)
+          [ -n "$V" ] || { echo "::error::No version in package.blood."; exit 1; }
+          [ "$(grep -m1 '^## ' CHANGELOG.md)" = "## $V" ] || { echo "::error::CHANGELOG.md doesn't start with $V."; exit 1; }
+          BLOOD_CPU=generic blood build -o cli-touch
+          tools/pack.sh "$V"
+          # Installed from the package, as people will do it.
+          mkdir "$RUNNER_TEMP/try"
+          tar xzf "dist/cli-touch-$V.tar.gz" -C "$RUNNER_TEMP/try"
+          "$RUNNER_TEMP/try/cli-touch/install.sh"
+          said=$("$HOME/.local/bin/cli-touch" version)
+          echo "$said"
+          case "$said" in *"$V"*) ;; *) echo "::error::The program says $said, not $V."; exit 1 ;; esac
+          libs=$(readelf -d cli-touch | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | xargs)
+          # libm is the maths part of the C library.
+          for l in $libs; do case $l in libc.so.6|libm.so.6) ;; *) echo "::error::It links more than the C library: $libs"; exit 1 ;; esac; done
+          cat dist/SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release
+          path: dist
+
+  publish:
+    needs: [tested, test, build]
+    # Said in full, since a job is otherwise left out when one before it was.
+    if: >-
+      ${{ !cancelled() && needs.build.result == 'success' && needs.tested.result == 'success'
+      && (needs.tested.outputs.test == 'passed' || needs.test.result == 'success') }}
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+      # For GitHub's signed statement that the file was built here, from this commit.
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: release
+          path: dist
+      - id: new
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          set -eu
+          V=$(grep -m1 '^## ' CHANGELOG.md | cut -c4-)
+          echo "version=$V" >> "$GITHUB_OUTPUT"
+          if gh release view "v$V" >/dev/null 2>&1; then
+            echo "::notice::v$V is already published, so nothing was released. The build works."
+          else
+            echo "yes=1" >> "$GITHUB_OUTPUT"
+          fi
+      - if: steps.new.outputs.yes
+        uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
+        with:
+          subject-path: dist/*.tar.gz
+      - if: steps.new.outputs.yes
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          V: ${{ steps.new.outputs.version }}
+        run: |
+          set -eu
+          awk '/^## /{n++} n==1 && !/^## /' CHANGELOG.md > notes.txt
+          # A draft first, so that nobody is offered a version with files missing.
+          gh release create "v$V" --draft --target "$GITHUB_SHA" --title "CLI Touch $V" --notes-file notes.txt dist/*
+          gh release edit "v$V" --draft=false --latest

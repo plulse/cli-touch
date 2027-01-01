@@ -29,7 +29,7 @@ CLI Launcher, CLI Desktop, CLI Keyboard, CLI Dictionary, CLI GIFs and CLI Touch 
 - **Blood only.** The C library is the one thing linked. Blood's own `ui` package has no touch input, so it isn't used.
 - **Look:** black and green, the Hack font and every key separate, as in CLI Keyboard.
 - **Blood changes often** and promises nothing before 1.0. The version is in `test.yml`, `README.md` and `package.lock`. Change it in a commit of its own.
-- **The version** is in `package.blood` and `main.blood`. There is no Release workflow yet.
+- **The version** is in `package.blood` and `main.blood`. It is also the first heading of `CHANGELOG.md`.
 
 ## Tests
 
@@ -37,6 +37,15 @@ CLI Launcher, CLI Desktop, CLI Keyboard, CLI Dictionary, CLI GIFs and CLI Touch 
 - GitHub runs the same on every push that changes more than text. It has no desktop, so it doesn't show a window or type.
 - For a change to the window, typing or drawing, also try it on a real KWin: Ubuntu 26.10 has Plasma 6.7 and runs in Docker under Xvfb, with touches sent through KWin's fake input. The scripts are in the project's files, in `touch-0.1.0/desktop-test/`.
 - What only the real computer shows: CachyOS, a real touchscreen, the lock screen, two screens, and Fcitx beside it.
+
+## Releasing
+
+1. Set the version in `package.blood` and `main.blood`, and add a heading at the top of `CHANGELOG.md`. The text under it becomes the release notes.
+2. Push `main`. Its Test has to have passed or still be running (`tools/tested.sh test` says which).
+3. Run the Release workflow on `main`. It builds, installs from the package, checks the version and that only the C library is linked, waits for the test, and publishes.
+4. Download the published file, check it against `SHA256SUMS` and GitHub's statement, and type with it on the virtual Plasma.
+
+There is no signing key. GitHub signs a statement of which commit and workflow built the file instead. A pacman package would need a key.
 
 ## Things that were hard to find
 
