@@ -3,26 +3,13 @@ on: {push: {branches: [try-desktop]}}
 jobs:
   kwin:
     runs-on: ubuntu-24.04
-    container: {image: 'archlinux:latest', options: --cap-add SYS_NICE}
+    strategy: {fail-fast: false, matrix: {mod: [vgem, vkms]}}
     steps:
-      - run: pacman -Syu --noconfirm --needed kwin foot xorg-server-xvfb imagemagick python ttf-dejavu sway grim weston mesa-utils >/dev/null
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
       - shell: bash
         run: |
-          set +e +o pipefail
-          export XDG_RUNTIME_DIR=$(mktemp -d) HOME=$(mktemp -d) LANG=C.UTF-8
-          Xvfb :9 -screen 0 1280x800x24 >/tmp/x.log 2>&1 & sleep 1; cat /tmp/x.log; kill -0 $! && echo xvfb up
-          export QT_ASSUME_STDERR_HAS_CONSOLE=1 QT_FORCE_STDERR_LOGGING=1 QT_LOGGING_RULES="kwin*.debug=true"
-          t() { echo "##### $1"; shift; timeout -k 1 6 dbus-run-session -- "$@" >/tmp/o 2>&1; echo "exit $?"; grep -v 'XKB\|^>\|xkb\|keysym' /tmp/o | tail -14; rm -f $XDG_RUNTIME_DIR/wayland-0*; }
-          A="--width 1280 --height 800 --socket wayland-0"
-          t x11Q env DISPLAY=:9 KWIN_COMPOSE=Q kwin_wayland --x11-display :9 $A
-          t x11 env DISPLAY=:9 LIBGL_ALWAYS_SOFTWARE=1 kwin_wayland --x11-display :9 $A
-          t virtualQ env KWIN_COMPOSE=Q kwin_wayland --virtual $A
-          t virtual env LIBGL_ALWAYS_SOFTWARE=1 kwin_wayland --virtual $A
-          DISPLAY=:9 xdpyinfo 2>/dev/null | grep -i 'dri3\|present'
-          mkdir -p $HOME/.config/sway; printf 'output HEADLESS-1 resolution 1280x800\ndefault_border none\n' > $HOME/.config/sway/config
-          WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 sway >/tmp/sway.log 2>&1 & sleep 3; tail -3 /tmp/sway.log; ls $XDG_RUNTIME_DIR
-          P=$(ls $XDG_RUNTIME_DIR | grep '^wayland-[0-9]*$' | head -1); echo parent $P
-          W=--socket\ wl-kde
-          (sleep 4; WAYLAND_DISPLAY=$P grim /tmp/g.png; ls -la /tmp/g.png) &
-          t swayQ env WAYLAND_DISPLAY=$P KWIN_COMPOSE=Q kwin_wayland --wayland-display $P --width 1280 --height 800 $W
-          t sway env WAYLAND_DISPLAY=$P LIBGL_ALWAYS_SOFTWARE=1 kwin_wayland --wayland-display $P --width 1280 --height 800 $W
+          set +e
+          echo START; uname -r; ls -la /dev/dri
+          sudo modprobe ${{ matrix.mod }} || { sudo apt-get update -qq; sudo apt-get install -qq -y linux-modules-extra-$(uname -r) >/dev/null; sudo modprobe ${{ matrix.mod }}; }
+          ls -la /dev/dri; sudo chmod 666 /dev/dri/*
+          docker run --rm --init --cap-add SYS_NICE --device /dev/dri -v $PWD:/w archlinux bash /w/tools/try/in.sh
