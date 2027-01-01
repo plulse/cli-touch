@@ -5,19 +5,24 @@ jobs:
     runs-on: ubuntu-24.04
     container: {image: 'archlinux:latest', options: --cap-add SYS_NICE}
     steps:
-      - run: pacman -Syu --noconfirm --needed kwin foot xorg-server-xvfb imagemagick python ttf-dejavu gdb strace >/dev/null
+      - run: pacman -Syu --noconfirm --needed kwin foot xorg-server-xvfb imagemagick python ttf-dejavu sway grim weston mesa-utils >/dev/null
       - shell: bash
         run: |
           set +e +o pipefail
           export XDG_RUNTIME_DIR=$(mktemp -d) HOME=$(mktemp -d) LANG=C.UTF-8
           Xvfb :9 -screen 0 1280x800x24 >/tmp/x.log 2>&1 & sleep 1; cat /tmp/x.log; kill -0 $! && echo xvfb up
-          ldd /usr/bin/kwin_wayland | grep 'not found'; getcap /usr/bin/kwin_wayland; kwin_wayland --help | head -70; pacman -Q kwin mesa qt6-base; ls /usr/lib/qt6/plugins/platforms
-          t() { echo "##### $1"; shift; timeout -k 1 6 dbus-run-session -- "$@" >/tmp/o 2>&1; echo "exit $?"; grep -v 'XKB\|^>\|xkb' /tmp/o | tail -15; ls $XDG_RUNTIME_DIR; rm -f $XDG_RUNTIME_DIR/way*; }
+          export QT_ASSUME_STDERR_HAS_CONSOLE=1 QT_FORCE_STDERR_LOGGING=1 QT_LOGGING_RULES="kwin*.debug=true"
+          t() { echo "##### $1"; shift; timeout -k 1 6 dbus-run-session -- "$@" >/tmp/o 2>&1; echo "exit $?"; grep -v 'XKB\|^>\|xkb\|keysym' /tmp/o | tail -14; rm -f $XDG_RUNTIME_DIR/wayland-0*; }
           A="--width 1280 --height 800 --socket wayland-0"
           t x11Q env DISPLAY=:9 KWIN_COMPOSE=Q kwin_wayland --x11-display :9 $A
-          t x11 env DISPLAY=:9 kwin_wayland --x11-display :9 $A
-          t x11soft env DISPLAY=:9 LIBGL_ALWAYS_SOFTWARE=1 KWIN_COMPOSE=O2 kwin_wayland --x11-display :9 $A
+          t x11 env DISPLAY=:9 LIBGL_ALWAYS_SOFTWARE=1 kwin_wayland --x11-display :9 $A
           t virtualQ env KWIN_COMPOSE=Q kwin_wayland --virtual $A
-          t virtual env kwin_wayland --virtual $A
-          t noscale env DISPLAY=:9 KWIN_COMPOSE=Q kwin_wayland --x11-display :9 --socket wayland-0
-          DISPLAY=:9 KWIN_COMPOSE=Q timeout 20 dbus-run-session gdb -batch -ex run -ex bt --args kwin_wayland --x11-display :9 $A 2>&1 | tail -30
+          t virtual env LIBGL_ALWAYS_SOFTWARE=1 kwin_wayland --virtual $A
+          DISPLAY=:9 xdpyinfo 2>/dev/null | grep -i 'dri3\|present'
+          mkdir -p $HOME/.config/sway; printf 'output HEADLESS-1 resolution 1280x800\ndefault_border none\n' > $HOME/.config/sway/config
+          WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_LIBINPUT_NO_DEVICES=1 sway >/tmp/sway.log 2>&1 & sleep 3; tail -3 /tmp/sway.log; ls $XDG_RUNTIME_DIR
+          P=$(ls $XDG_RUNTIME_DIR | grep '^wayland-[0-9]*$' | head -1); echo parent $P
+          W=--socket\ wl-kde
+          (sleep 4; WAYLAND_DISPLAY=$P grim /tmp/g.png; ls -la /tmp/g.png) &
+          t swayQ env WAYLAND_DISPLAY=$P KWIN_COMPOSE=Q kwin_wayland --wayland-display $P --width 1280 --height 800 $W
+          t sway env WAYLAND_DISPLAY=$P LIBGL_ALWAYS_SOFTWARE=1 kwin_wayland --wayland-display $P --width 1280 --height 800 $W
