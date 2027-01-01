@@ -56,47 +56,29 @@ jobs:
   plasma:
     needs: build
     runs-on: ubuntu-24.04
-    container:
-      image: archlinux:latest
-      # KWin doesn't start without it.
-      options: --cap-add SYS_NICE
     timeout-minutes: 15
     steps:
-      - run: pacman -Syu --noconfirm --needed base-devel kwin kwrite foot xorg-server-xvfb imagemagick python ttf-dejavu
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
         with:
           name: built
+      - name: Start Arch, with a pretend graphics card for KWin
+        run: |
+          set -eu
+          sudo modprobe vgem 2>/dev/null || { sudo apt-get update -qq; sudo apt-get install -qq -y "linux-modules-extra-$(uname -r)" >/dev/null; sudo modprobe vgem; }
+          # KWin doesn't start without SYS_NICE.
+          docker run -d --init --name arch --cap-add SYS_NICE --device /dev/dri -v "$PWD:/w" -w /w archlinux:latest sleep infinity
+          docker exec arch pacman -Syu --noconfirm --needed base-devel kwin kwrite foot spectacle python ttf-dejavu
       - name: Make the package, sign it and install it
         env:
           SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
-        run: |
-          set -euo pipefail
-          chmod +x cli-touch
-          useradd -m builder && chown -R builder .
-          public=packaging/cli-touch.asc
-          if [ -n "$SIGNING_KEY" ]; then
-            printf %s "$SIGNING_KEY" | tr -d '[:space:]' | base64 -d | su builder -c 'gpg --batch --import'
-          else
-            su builder -c "gpg --batch --passphrase '' --quick-gen-key 'Only for a test' ed25519 sign never"
-            public=/tmp/test.asc
-            su builder -c 'gpg --batch --armor --export' > $public
-          fi
-          unset SIGNING_KEY
-          su builder -c packaging/arch-source.sh
-          # The key isn't needed any more, so nothing that runs after this can read it.
-          su builder -c 'gpgconf --kill all'
-          rm -rf /home/builder/.gnupg
-          # Installs it with the public key that users are given, so a wrong key stops here.
-          packaging/arch-check.sh $public
-          cmp cli-touch /usr/bin/cli-touch
-          cp $public dist/cli-touch.asc
+        run: docker exec -e SIGNING_KEY arch packaging/arch.sh
       - name: Type with it on a virtual Plasma
         run: |
-          pacman -Q kwin
-          tools/desktop/run.sh shots dist/cli-touch-*.tar.gz
+          docker exec arch pacman -Q kwin
+          docker exec arch sh -c 'tools/desktop/run.sh shots dist/cli-touch-*.tar.gz'
       - if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:

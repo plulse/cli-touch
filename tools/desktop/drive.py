@@ -22,7 +22,11 @@ class W:
     def move(s,x,y,i=0): s.m(4,5,struct.pack('<Iii',i,int(x*256),int(y*256))); s.m(4,8,b'')
     def up(s,i=0): s.m(4,6,struct.pack('<I',i)); s.m(4,8,b'')
     def tap(s,x,y,i=0,t=.04): s.down(x,y,i); time.sleep(t); s.up(i); time.sleep(.04)
-def shot(name): time.sleep(.25); subprocess.run(['import','-display',':9','-window','root',name])
+def shot(name):
+    time.sleep(.25)
+    if os.environ['SCREEN']=='--virtual':
+        subprocess.run(['spectacle','-b','-n','-f','-o',name],env={**os.environ,'QT_QPA_PLATFORM':'wayland'},stderr=subprocess.DEVNULL,timeout=15)
+    else: subprocess.run(['import','-display',':9','-window','root',name])
 # key places, the same as in keys.blood
 def rows(big=False,sym=False):
     K={}

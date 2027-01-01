@@ -34,22 +34,24 @@ CLI Launcher, CLI Desktop, CLI Keyboard, CLI Dictionary, CLI GIFs and CLI Touch 
 ## Tests
 
 - Before pushing: `blood check` and `blood test` (seconds). One test: `blood test 'touch.<name>'`. After a change to touches: `blood test 'touch.nothing stays down' --seeds 2000` (about 10 seconds).
-- GitHub runs the same on every push that changes more than text. It has no desktop, so it doesn't show a window or type.
-- For a change to the window, typing or drawing, also try it on a real KWin: Ubuntu 26.10 has Plasma 6.7 and runs in Docker under Xvfb, with touches sent through KWin's fake input. The scripts are in the project's files, in `touch-0.1.0/desktop-test/`. Leave `NOPERM` unset there, or the touches that the test sends are refused.
+- GitHub runs the same on every push that changes more than text (`test.yml`, half a minute).
+- A push that changes the program or its packaging also runs `desktop.yml` (about @@ minutes): it builds the downloads, installs them on Arch, and types with them on a virtual Plasma by touch, as Plasma's own keyboard and as a panel. Its pictures are kept with the run as `plasma-pictures`. `tools/desktop/run.sh <folder> [tar.gz]` is the test. It needs a container with KWin, kwrite, foot, Xvfb and ImageMagick, and `--cap-add SYS_NICE`. The cloud sessions can't reach Arch's packages, but Ubuntu 26.10 has Plasma 6.7 too: the Dockerfiles are in the project's files, in `touch-0.1.0/desktop-test/`.
+- For a change to the window, typing or drawing, look at those pictures, and add what is new to `tools/desktop/type.py`.
 - What only the real computer shows: CachyOS, a real touchscreen, the lock screen, two screens, and Fcitx beside it.
 
 ## Releasing
 
 1. Set the version in `package.blood` and `main.blood`, and add a heading at the top of `CHANGELOG.md`. The text under it becomes the release notes.
 2. Push `main`. Its Test has to have passed or still be running (`tools/tested.sh test` says which).
-3. Run the Release workflow on `main`. It builds, installs from the package, checks the version and that only the C library is linked, waits for the test, and publishes. It takes about a minute if the code has already passed, so check in after 2. The Test itself takes half a minute.
-4. Download the published file, check it against `SHA256SUMS` and GitHub's statement, and type with it on the virtual Plasma.
+3. Run the Release workflow on `main`. It checks the signing key, builds and signs, installs and types as `desktop.yml` does, waits for the test, checks GitHub's statement about the files, and publishes those same files. It takes about @@ minutes. If the version is already published, it only tries the build.
+4. Download the published files. Check `SHA256SUMS`, the three pacman signatures against `packaging/cli-touch.asc`, and GitHub's statement with `gh attestation verify`. That last one needs `--bundle` here, with what `gh api repos/plulse/cli-touch/attestations/sha256:<sum>` says.
 
-There is no signing key. GitHub signs a statement of which commit and workflow built the file instead. A pacman package would need a key.
+The `SIGNING_KEY` secret is `gpg --export-secret-keys | base64 -w0` of the key in `packaging/cli-touch.asc`. It signs the pacman package and its list.
 
 ## Things that were hard to find
 
 - KWin lets a program type only if an installed `.desktop` file names its exact path and `org_kde_kwin_fake_input`. Just after installing it can say no at first, so a panel tries again for 5 seconds.
+- KWin lets its own chosen keyboard type without that permission, so only the panel tests it.
 - KWin shows the keyboard by itself only if the last input was a touch or a pen.
 - KWin takes three fingers at once as a gesture and cancels the touches.
 - A `priv fn T.f` in Blood can only be used in its own file.

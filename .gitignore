@@ -6,3 +6,4 @@ dist/
 /shots/
 pacman.key
 signing-key.txt
+__pycache__/

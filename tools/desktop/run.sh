@@ -14,18 +14,27 @@ chmod 700 "$XDG_RUNTIME_DIR"
 cp "$(readlink -f "$(command -v python3)")" /usr/bin/cli-touch-test
 printf '[Desktop Entry]\nType=Application\nName=Touches for the test\nExec=/usr/bin/cli-touch-test\nX-KDE-Wayland-Interfaces=org_kde_kwin_fake_input\n' \
     > /usr/share/applications/cli-touch-test.desktop
-Xvfb :9 -screen 0 1280x800x24 >/dev/null 2>&1 &
-xvfb=$!
-trap 'kill $xvfb; rm -f /usr/bin/cli-touch-test /usr/share/applications/cli-touch-test.desktop' EXIT
-sleep 1
+# KWin 6.8 only draws with a graphics card, which can be a pretend one (the vgem module). Older ones can use a window on Xvfb instead.
+xvfb=
+if ls /dev/dri/renderD* >/dev/null 2>&1; then
+    export SCREEN='--virtual'
+else
+    Xvfb :9 -screen 0 1280x800x24 >/dev/null 2>&1 &
+    xvfb=$!
+    export SCREEN='--x11-display :9' KWIN_COMPOSE=Q
+    sleep 1
+fi
+trap 'kill $xvfb 2>/dev/null; rm -f /usr/bin/cli-touch-test /usr/share/applications/cli-touch-test.desktop' EXIT
+# Otherwise KWin's messages go to the system's log.
+export QT_FORCE_STDERR_LOGGING=1
 
 # one <name>: a fresh Plasma for each part
 one() {
     echo "== $1"
     kbuildsycoca6 >/dev/null 2>&1 || true
     if timeout -k 2 60 dbus-run-session -- bash -c '
-        DISPLAY=:9 KWIN_COMPOSE=Q QT_LOGGING_RULES="kwin_virtualkeyboard.debug=true" \
-            kwin_wayland --x11-display :9 --width 1280 --height 800 --socket wayland-0 >"$SHOTS/'"$1"'-kwin.log" 2>&1 &
+        QT_LOGGING_RULES="kwin_virtualkeyboard.debug=true" \
+            DISPLAY=${SCREEN##* } kwin_wayland $SCREEN --width 1280 --height 800 --socket wayland-0 >"$SHOTS/'"$1"'-kwin.log" 2>&1 &
         kwin=$!
         for _ in $(seq 50); do [ -S "$XDG_RUNTIME_DIR/wayland-0" ] && break; sleep .2; done
         cli-touch-test "'"$here"'/type.py" '"$1"'; said=$?
