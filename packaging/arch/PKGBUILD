@@ -1,7 +1,7 @@
 # Packs the cli-touch that is built in the checkout this file is in, so that every download holds the same program:
 # BLOOD_CPU=generic blood build -o cli-touch && cd packaging/arch && makepkg
 pkgname=cli-touch
-pkgver=0.1.0
+pkgver=0.1.1
 pkgrel=1
 pkgdesc='On-screen keyboard for KDE Plasma on Wayland, in a terminal style'
 arch=(x86_64)

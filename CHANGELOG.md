@@ -1,3 +1,19 @@
+## 0.1.1
+
+CLI Touch can now be installed and updated with pacman, on CachyOS and Arch. The keyboard itself is the same as in 0.1.0.
+
+If you installed 0.1.0, run `cli-touch/install.sh remove` first. Then:
+
+    curl -LO https://github.com/plulse/cli-touch/releases/latest/download/cli-touch.asc
+    sudo pacman-key --add cli-touch.asc
+    sudo pacman-key --lsign-key B1D370D3A109AC1492DE50FEA858CEC68858CA13
+    printf '\n[cli-touch]\nSigLevel = Required\nServer = https://github.com/plulse/cli-touch/releases/latest/download\n' | sudo tee -a /etc/pacman.conf
+    sudo pacman -Syu cli-touch
+
+Then choose CLI Touch in System Settings, Keyboard, Virtual Keyboard, also if it was chosen before. After that, `sudo pacman -Syu` keeps it up to date.
+
+`cli-touch-0.1.1.tar.gz` still installs without pacman or a password: unpack it and run `cli-touch/install.sh`.
+
 ## 0.1.0
 
 The first version: an on-screen keyboard for KDE Plasma on Wayland, for a computer with a touchscreen.

@@ -19,7 +19,7 @@ Its two settings, the size and the page, are in `~/.config/cli-touch`. It has no
 
 ## Installing
 
-**With pacman, on CachyOS and Arch.** From the first version after 0.1.0. Trust this project's key, then add its package source. After that, `sudo pacman -Syu` keeps it up to date.
+**With pacman, on CachyOS and Arch.** Trust this project's key, then add its package source. After that, `sudo pacman -Syu` keeps it up to date.
 
     curl -LO https://github.com/plulse/cli-touch/releases/latest/download/cli-touch.asc
     sudo pacman-key --add cli-touch.asc
