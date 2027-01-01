@@ -35,14 +35,14 @@ CLI Launcher, CLI Desktop, CLI Keyboard, CLI Dictionary, CLI GIFs and CLI Touch 
 
 - Before pushing: `blood check` and `blood test` (seconds). One test: `blood test 'touch.<name>'`. After a change to touches: `blood test 'touch.nothing stays down' --seeds 2000` (about 10 seconds).
 - GitHub runs the same on every push that changes more than text. It has no desktop, so it doesn't show a window or type.
-- For a change to the window, typing or drawing, also try it on a real KWin: Ubuntu 26.10 has Plasma 6.7 and runs in Docker under Xvfb, with touches sent through KWin's fake input. The scripts are in the project's files, in `touch-0.1.0/desktop-test/`.
+- For a change to the window, typing or drawing, also try it on a real KWin: Ubuntu 26.10 has Plasma 6.7 and runs in Docker under Xvfb, with touches sent through KWin's fake input. The scripts are in the project's files, in `touch-0.1.0/desktop-test/`. Leave `NOPERM` unset there, or the touches that the test sends are refused.
 - What only the real computer shows: CachyOS, a real touchscreen, the lock screen, two screens, and Fcitx beside it.
 
 ## Releasing
 
 1. Set the version in `package.blood` and `main.blood`, and add a heading at the top of `CHANGELOG.md`. The text under it becomes the release notes.
 2. Push `main`. Its Test has to have passed or still be running (`tools/tested.sh test` says which).
-3. Run the Release workflow on `main`. It builds, installs from the package, checks the version and that only the C library is linked, waits for the test, and publishes.
+3. Run the Release workflow on `main`. It builds, installs from the package, checks the version and that only the C library is linked, waits for the test, and publishes. It takes about a minute if the code has already passed, so check in after 2. The Test itself takes half a minute.
 4. Download the published file, check it against `SHA256SUMS` and GitHub's statement, and type with it on the virtual Plasma.
 
 There is no signing key. GitHub signs a statement of which commit and workflow built the file instead. A pacman package would need a key.
