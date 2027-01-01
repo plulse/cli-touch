@@ -7,9 +7,25 @@ permissions:
 concurrency: release
 
 jobs:
+  # First, since the rest takes a while. GitHub reads the secret when the run is started, so add it before that.
+  key:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: |
+          [ -n "$SIGNING_KEY" ] || { echo "::error::There is no repository secret named SIGNING_KEY. Add it in Settings > Secrets and variables > Actions, under Repository secrets, then run this again."; exit 1; }
+          id() { gpg --batch --with-colons --show-keys 2>/dev/null | awk -F: '/^fpr/{print $10; exit}'; }
+          has=$(printf %s "$SIGNING_KEY" | tr -d '[:space:]' | base64 -d 2>/dev/null | id)
+          [ -n "$has" ] && [ "$has" = "$(id < packaging/cli-touch.asc)" ] || { echo "::error::SIGNING_KEY is not complete, or belongs to something else. Copy the whole text again."; exit 1; }
+
   # The same code is tested once. What it has passed on any branch counts, what is running is waited for, and otherwise it is tested here.
   tested:
-    if: github.ref == 'refs/heads/main'
+    needs: key
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     permissions:
@@ -49,50 +65,18 @@ jobs:
     if: needs.tested.outputs.test == 'run'
     uses: ./.github/workflows/test.yml
 
-  # Built alongside all that, to save time. Nothing is published unless everything passes.
-  build:
-    if: github.ref == 'refs/heads/main'
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
-        with:
-          persist-credentials: false
-      - name: Install Blood
-        run: |
-          set -eu
-          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.30/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
-          sh "$RUNNER_TEMP/install.sh" --version 0.0.30
-          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
-      - name: Build, pack and install it
-        run: |
-          set -eu
-          V=$(sed -n 's/^ *version[ :=]*"\([0-9.]*\)".*/\1/p' package.blood | head -1)
-          [ -n "$V" ] || { echo "::error::No version in package.blood."; exit 1; }
-          [ "$(grep -m1 '^## ' CHANGELOG.md)" = "## $V" ] || { echo "::error::CHANGELOG.md doesn't start with $V."; exit 1; }
-          BLOOD_CPU=generic blood build -o cli-touch
-          tools/pack.sh "$V"
-          # Installed from the package, as people will do it.
-          mkdir "$RUNNER_TEMP/try"
-          tar xzf "dist/cli-touch-$V.tar.gz" -C "$RUNNER_TEMP/try"
-          "$RUNNER_TEMP/try/cli-touch/install.sh"
-          said=$("$HOME/.local/bin/cli-touch" version)
-          echo "$said"
-          case "$said" in *"$V"*) ;; *) echo "::error::The program says $said, not $V."; exit 1 ;; esac
-          libs=$(readelf -d cli-touch | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | xargs)
-          # libm is the maths part of the C library.
-          for l in $libs; do case $l in libc.so.6|libm.so.6) ;; *) echo "::error::It links more than the C library: $libs"; exit 1 ;; esac; done
-          cat dist/SHA256SUMS
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        with:
-          name: release
-          path: dist
+  # Builds, signs, installs and types with the files. It runs alongside the test, and nothing is published unless everything passes.
+  desktop:
+    needs: key
+    uses: ./.github/workflows/desktop.yml
+    secrets:
+      SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
 
   publish:
-    needs: [tested, test, build]
+    needs: [tested, test, desktop]
     # Said in full, since a job is otherwise left out when one before it was.
     if: >-
-      ${{ !cancelled() && needs.build.result == 'success' && needs.tested.result == 'success'
+      ${{ !cancelled() && needs.desktop.result == 'success' && needs.tested.result == 'success'
       && (needs.tested.outputs.test == 'passed' || needs.test.result == 'success') }}
     runs-on: ubuntu-24.04
     permissions:
@@ -124,7 +108,9 @@ jobs:
       - if: steps.new.outputs.yes
         uses: actions/attest-build-provenance@0f67c3f4856b2e3261c31976d6725780e5e4c373 # v4.1.1
         with:
-          subject-path: dist/*.tar.gz
+          subject-path: |
+            dist/*.tar.gz
+            dist/*.pkg.tar.zst
       - if: steps.new.outputs.yes
         env:
           GH_TOKEN: ${{ github.token }}
@@ -132,6 +118,10 @@ jobs:
           V: ${{ steps.new.outputs.version }}
         run: |
           set -eu
+          # GitHub's statement is checked as anyone would check it, before anything is public.
+          for f in dist/*.tar.gz dist/*.pkg.tar.zst; do
+            gh attestation verify "$f" --repo "$GITHUB_REPOSITORY" --signer-workflow "$GITHUB_REPOSITORY/.github/workflows/release.yml" --source-digest "$GITHUB_SHA"
+          done
           awk '/^## /{n++} n==1 && !/^## /' CHANGELOG.md > notes.txt
           # A draft first, so that nobody is offered a version with files missing.
           gh release create "v$V" --draft --target "$GITHUB_SHA" --title "CLI Touch $V" --notes-file notes.txt dist/*
