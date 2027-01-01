@@ -8,6 +8,7 @@ jobs:
       - run: pacman -Syu --noconfirm --needed kwin foot xorg-server-xvfb imagemagick python ttf-dejavu gdb strace >/dev/null
       - shell: bash
         run: |
+          set +e +o pipefail
           export XDG_RUNTIME_DIR=$(mktemp -d) HOME=$(mktemp -d) LANG=C.UTF-8
           Xvfb :9 -screen 0 1280x800x24 >/tmp/x.log 2>&1 & sleep 1; cat /tmp/x.log; kill -0 $! && echo xvfb up
           ldd /usr/bin/kwin_wayland | grep 'not found'; getcap /usr/bin/kwin_wayland; kwin_wayland --help | head -70; pacman -Q kwin mesa qt6-base; ls /usr/lib/qt6/plugins/platforms
