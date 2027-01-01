@@ -24,7 +24,7 @@ else
     export SCREEN='--x11-display :9' KWIN_COMPOSE=Q
     sleep 1
 fi
-trap 'kill $xvfb 2>/dev/null; rm -f /usr/bin/cli-touch-test /usr/share/applications/cli-touch-test.desktop' EXIT
+trap '[ -z "$xvfb" ] || kill $xvfb; rm -f /usr/bin/cli-touch-test /usr/share/applications/cli-touch-test.desktop' EXIT
 # Otherwise KWin's messages go to the system's log.
 export QT_FORCE_STDERR_LOGGING=1
 

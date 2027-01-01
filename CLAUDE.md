@@ -35,7 +35,7 @@ CLI Launcher, CLI Desktop, CLI Keyboard, CLI Dictionary, CLI GIFs and CLI Touch 
 
 - Before pushing: `blood check` and `blood test` (seconds). One test: `blood test 'touch.<name>'`. After a change to touches: `blood test 'touch.nothing stays down' --seeds 2000` (about 10 seconds).
 - GitHub runs the same on every push that changes more than text (`test.yml`, half a minute).
-- A push that changes the program or its packaging also runs `desktop.yml` (about @@ minutes): it builds the downloads, installs them on Arch, and types with them on a virtual Plasma by touch, as Plasma's own keyboard and as a panel. Its pictures are kept with the run as `plasma-pictures`. `tools/desktop/run.sh <folder> [tar.gz]` is the test. It needs a container with KWin, kwrite, foot, Xvfb and ImageMagick, and `--cap-add SYS_NICE`. The cloud sessions can't reach Arch's packages, but Ubuntu 26.10 has Plasma 6.7 too: the Dockerfiles are in the project's files, in `touch-0.1.0/desktop-test/`.
+- A push that changes the program or its packaging also runs `desktop.yml` (2 to 3 minutes, so check in after 3): it builds the downloads, installs them on Arch, and types with them on a virtual Plasma by touch, as Plasma's own keyboard and as a panel. Its pictures are kept with the run as `plasma-pictures`. `tools/desktop/run.sh <folder> [tar.gz]` is the test. It needs a container with KWin, kwrite and foot, and `--cap-add SYS_NICE`. KWin 6.8 also needs a graphics card, so GitHub loads a pretend one (`vgem`), and pictures are taken with Spectacle. Older ones can use Xvfb and ImageMagick instead. The cloud sessions can't reach Arch's packages, but Ubuntu 26.10 has Plasma 6.7 too: the Dockerfiles are in the project's files, in `touch-0.1.0/desktop-test/`.
 - For a change to the window, typing or drawing, look at those pictures, and add what is new to `tools/desktop/type.py`.
 - What only the real computer shows: CachyOS, a real touchscreen, the lock screen, two screens, and Fcitx beside it.
 
@@ -43,7 +43,7 @@ CLI Launcher, CLI Desktop, CLI Keyboard, CLI Dictionary, CLI GIFs and CLI Touch 
 
 1. Set the version in `package.blood` and `main.blood`, and add a heading at the top of `CHANGELOG.md`. The text under it becomes the release notes.
 2. Push `main`. Its Test has to have passed or still be running (`tools/tested.sh test` says which).
-3. Run the Release workflow on `main`. It checks the signing key, builds and signs, installs and types as `desktop.yml` does, waits for the test, checks GitHub's statement about the files, and publishes those same files. It takes about @@ minutes. If the version is already published, it only tries the build.
+3. Run the Release workflow on `main`. It checks the signing key, builds and signs, installs and types as `desktop.yml` does, waits for the test, checks GitHub's statement about the files, and publishes those same files. It takes about 3 minutes, so check in after 4. If the version is already published, it only tries the build.
 4. Download the published files. Check `SHA256SUMS`, the three pacman signatures against `packaging/cli-touch.asc`, and GitHub's statement with `gh attestation verify`. That last one needs `--bundle` here, with what `gh api repos/plulse/cli-touch/attestations/sha256:<sum>` says.
 
 The `SIGNING_KEY` secret is `gpg --export-secret-keys | base64 -w0` of the key in `packaging/cli-touch.asc`. It signs the pacman package and its list.
