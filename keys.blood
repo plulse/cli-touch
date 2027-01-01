@@ -1,0 +1,251 @@
+namespace touch
+
+/// Key numbers are Linux's own (linux/input-event-codes.h), which is what the desktop expects.
+priv const CTRL: u64 = 0
+priv const SHIFT: u64 = 1
+priv const ALT: u64 = 2
+priv const SUPER: u64 = 3
+priv const ALTGR: u64 = 4
+priv const SHIFT_CODE: u32 = 42
+priv const BACKSPACE: u32 = 14
+priv const SPACE: u32 = 57
+
+priv fn mod_code(m: u64) -> u32 {
+    match m { 0 => 29, 1 => 42, 2 => 56, 3 => 125, _ => 100 }
+}
+
+@derive(Copy, Eq, Show)
+pub enum Do {
+    /// A key as a real keyboard has it.
+    Code(u32)
+    Mod(u64)
+    /// A character, whatever key it is on.
+    Char(u32)
+    Caps
+    Fn
+    Symbols
+    Swap
+    Size
+    Hide
+}
+
+/// Where a key is, in quarters of a normal key, and what it does. `more` is what holding it offers.
+pub struct Key {
+    x: u32
+    w: u32
+    row: u32
+    label: str
+    upper: str
+    act: Do
+    more: str = ""
+}
+
+@derive(Copy, Eq, Show)
+pub enum Page { Full, Media, Letters, Symbols }
+
+pub struct Layout {
+    keys: Vec<Key>
+    wide: u32
+    rows: u32
+}
+
+/// The US key that types `c`, and if it needs Shift.
+priv fn us(c: u32) -> Option<(u32, bool)> {
+    let plain = "`1234567890-=qwertyuiop[]\\asdfghjkl;'zxcvbnm,./ "
+    let shifted = "~!@#$$%^&*()_+QWERTYUIOP{}|ASDFGHJKL:\"ZXCVBNM<>? "
+    if c >= 127 { return .None }
+    let b = c.to_u8()
+    for i in 0..plain.len() {
+        if plain.byte(i) == b { return .Some((us_code(i), false)) }
+        if shifted.byte(i) == b { return .Some((us_code(i), true)) }
+    }
+    .None
+}
+
+/// The key number of each place in the lists above.
+priv fn us_code(i: u64) -> u32 {
+    let n = i.to_u32()
+    if n == 0 { 41 } else if n < 13 { n + 1 } else if n < 25 { n + 3 } else if n == 25 { 43 } else if n < 37 { n + 4 } else if n < 47 { n + 7 } else { 57 }
+}
+
+pub struct Row {
+    x: u32 = 0
+    row: u32
+    keys: Vec<Key>
+}
+
+pub fn Row.add(mut r: Row, w: u32, label: str, act: Do) {
+    r.keys.push(Key { x: r.x, w, row: r.row, label: label.clone(), upper: "", act })
+    r.x += w
+}
+
+pub fn Row.pair(mut r: Row, w: u32, label: str, upper: str, more: str) {
+    let c = first(label)
+    let act: Do = if us(c) is .Some(k) { .Code(k.0) } else { .Char(c) }
+    r.keys.push(Key { x: r.x, w, row: r.row, label: label.clone(), upper: upper.clone(), act, more: more.clone() })
+    r.x += w
+}
+
+pub fn Row.next(mut r: Row, x: u32 = 0) {
+    r.row += 1
+    r.x = x
+}
+
+priv fn first(s: str) -> u32 {
+    if s.is_empty() { return 0 }
+    let d = std.text.decode_char(s, 0)
+    let c: u32 = d.c
+    c
+}
+
+priv fn letters_of(s: str) -> Vec<str> {
+    let v: Vec<str> = []
+    for ch in s.chars() {
+        let c: u32 = ch
+        v.push(one(c))
+    }
+    v
+}
+
+/// The keys of a page. Full and Media are a whole PC keyboard. Letters and Symbols have bigger keys, as a phone has.
+pub fn Layout.of(page: Page) -> Layout {
+    if page is .Full | .Media { full(page is .Media) } else { small(page is .Symbols) }
+}
+
+priv fn full(media: bool) -> Layout {
+    let r = Row { row: 0, keys: [] }
+    r.add(4, "Esc", .Code(1))
+    if media {
+        let names: [str; 14] = ["Home", "End", "PgUp", "PgDn", "Ins", "Menu", "Mute", "Vol-", "Vol+", "Prev", "Play", "Next", "Size", "Del"]
+        let codes: [u32; 14] = [102, 107, 104, 109, 110, 127, 113, 114, 115, 165, 164, 163, 0, 111]
+        for i in 0..14 { r.add(4, names[i], if codes[i] == 0 { Do.Size } else { Do.Code(codes[i]) }) }
+    } else {
+        for i in 1..13 { r.add(4, "F$i", .Code(if i < 11 { (58 + i).to_u32() } else { (76 + i).to_u32() })) }
+        r.add(4, "PrtSc", .Code(99))
+        r.add(4, "Del", .Code(111))
+    }
+    r.next()
+    pairs(mut r, "`1234567890-=", "~!@#$$%^&*()_+")
+    r.add(8, "Bksp", .Code(BACKSPACE))
+    r.next()
+    r.add(6, "Tab", .Code(15))
+    pairs(mut r, "qwertyuiop[]", "QWERTYUIOP{}")
+    r.pair(6, "\\", "|", "")
+    r.next()
+    r.add(7, "Caps", .Caps)
+    pairs(mut r, "asdfghjkl;'", "ASDFGHJKL:\"")
+    r.add(9, "Enter", .Code(28))
+    r.next()
+    r.add(8, "Shift", .Mod(SHIFT))
+    pairs(mut r, "zxcvbnm,./", "ZXCVBNM<>?")
+    r.add(4, "Shift", .Mod(SHIFT))
+    r.add(4, "↑", .Code(103))
+    r.add(4, "Big", .Swap)
+    r.next()
+    r.add(6, "Ctrl", .Mod(CTRL))
+    r.add(5, "Super", .Mod(SUPER))
+    r.add(5, "Alt", .Mod(ALT))
+    r.add(19, "", .Code(SPACE))
+    r.add(5, "AltGr", .Mod(ALTGR))
+    r.add(4, "Fn", .Fn)
+    r.add(4, "Hide", .Hide)
+    r.add(4, "←", .Code(105))
+    r.add(4, "↓", .Code(108))
+    r.add(4, "→", .Code(106))
+    Layout { keys: move r.keys, wide: 60, rows: 6 }
+}
+
+priv fn pairs(mut r: Row, plain: str, shifted: str) {
+    let a = letters_of(plain)
+    let b = letters_of(shifted)
+    for i in 0..a.len() { r.pair(4, a[i], b[i], "") }
+}
+
+priv fn small(symbols: bool) -> Layout {
+    let r = Row { row: 0, keys: [] }
+    r.add(4, "Esc", .Code(1))
+    r.add(4, "Tab", .Code(15))
+    r.add(4, "Ctrl", .Mod(CTRL))
+    r.add(4, "Alt", .Mod(ALT))
+    r.add(4, "Super", .Mod(SUPER))
+    r.add(4, "←", .Code(105))
+    r.add(4, "↓", .Code(108))
+    r.add(4, "↑", .Code(103))
+    r.add(4, "→", .Code(106))
+    r.add(4, "PC", .Swap)
+    r.next()
+    let rows: [str; 3] = if symbols { ["1234567890", "@#$$%&-+()/", "*\"':;!?"] } else { ["qwertyuiop", "asdfghjkl", "zxcvbnm"] }
+    for i in 0..3 {
+        if i == 1 && !symbols { r.x = 2 }
+        if i == 2 { if symbols { r.add(6, "Del", .Code(111)) } else { r.add(6, "Shift", .Mod(SHIFT)) } }
+        for l in letters_of(rows[i]) {
+            let up = if symbols { "" } else { std.text.ascii_upper_str(l) }
+            r.pair(4, l, up, more_of(l))
+        }
+        if i == 2 { r.add(6, "Bksp", .Code(BACKSPACE)) }
+        r.next()
+    }
+    r.add(6, if symbols { "abc" } else { "123" }, .Symbols)
+    r.pair(4, ",", "", "<;:'\"")
+    r.add(14, "", .Code(SPACE))
+    r.pair(4, ".", "", ">…?!/")
+    r.add(5, "Hide", .Hide)
+    r.add(7, "Enter", .Code(28))
+    Layout { keys: move r.keys, wide: 40, rows: 5 }
+}
+
+/// What holding a letter or a symbol offers, the likeliest first.
+priv fn more_of(l: str) -> str {
+    match l {
+        "q" => "1", "w" => "2", "e" => "3éèêëē", "r" => "4", "t" => "5", "y" => "6ÿ", "u" => "7üúùûū"
+        "i" => "8íìîïī", "o" => "9öóòôõøœō", "p" => "0"
+        "a" => "@áàâäãåæā", "s" => "#ßšś", "d" => "$$", "f" => "%", "g" => "&", "h" => "-", "j" => "+", "k" => "(", "l" => ")ł"
+        "z" => "*žź", "x" => "\"×", "c" => "'çćč", "v" => ":", "b" => ";", "n" => "!ñń", "m" => "?µ"
+        "1" => "½¼", "2" => "²", "3" => "³¾", "0" => "°", "@" => "~`", "#" => "^", "$$" => "€£¥¢", "%" => "√∞"
+        "&" => "|§", "-" => "_–—", "+" => "=±≠≈", "(" => "[{<≤", ")" => "]}>≥", "*" => "×•÷", "\"" => "“”«»"
+        "'" => "‘’`", ":" => "→←", ";" => "\\", "!" => "¡", "?" => "¿"
+        _ => ""
+    }
+}
+
+test "every page fills its rows without gaps or overlaps" {
+    for page in [Page.Full, Page.Media, Page.Letters, Page.Symbols] {
+        let l = Layout.of(page)
+        for row in 0..l.rows {
+            let x: u32 = if page is .Letters && row == 2 { 2 } else { 0 }
+            for k in l.keys {
+                if k.row == row {
+                    assert k.x == x
+                    x += k.w
+                }
+            }
+            let end = if page is .Letters && row == 2 { l.wide - 2 } else { l.wide }
+            assert x == end
+        }
+    }
+}
+
+test "US keys have Linux's numbers" {
+    assert us('`') == .Some((41, false))
+    assert us('1') == .Some((2, false))
+    assert us('=') == .Some((13, false))
+    assert us('q') == .Some((16, false))
+    assert us(']') == .Some((27, false))
+    assert us('|') == .Some((43, true))
+    assert us('A') == .Some((30, true))
+    assert us('\'') == .Some((40, false))
+    assert us('z') == .Some((44, false))
+    assert us('?') == .Some((53, true))
+    assert us(' ') == .Some((57, false))
+    assert us(0xe9).is_none()
+}
+
+test "F keys have Linux's numbers" {
+    let l = Layout.of(.Full)
+    for k in l.keys {
+        if k.label == "F1" { assert k.act == .Code(59) }
+        if k.label == "F10" { assert k.act == .Code(68) }
+        if k.label == "F11" { assert k.act == .Code(87) }
+        if k.label == "F12" { assert k.act == .Code(88) }
+    }
+}

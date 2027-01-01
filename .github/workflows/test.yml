@@ -1,0 +1,33 @@
+# Tests every push that changes more than text.
+name: Test
+on:
+  push:
+    branches: ['**']
+    paths-ignore: ['**.md']
+  workflow_dispatch:
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          set -eu
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.30/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version 0.0.30
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - run: blood check
+      - run: blood test
+      # Any mess of touches has to leave no key down, so this one is tried many more times.
+      - run: blood test 'touch.nothing stays down' --seeds 2000
+      - name: Build it and start it
+        run: |
+          set -eu
+          BLOOD_CPU=generic blood build -o cli-touch
+          ./cli-touch version

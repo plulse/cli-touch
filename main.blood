@@ -1,0 +1,201 @@
+namespace touch
+
+const HELP: str = """
+cli-touch: an on-screen keyboard for KDE Plasma
+
+  cli-touch          show the keyboard, or hide it if it is showing
+  cli-touch show     show it
+  cli-touch hide     hide it behind a small button
+  cli-touch quit     close it
+  cli-touch version  say the version
+
+Choose CLI Touch in System Settings, Virtual Keyboard, and it opens by itself
+when a text box is touched. Started from the menu, it is a panel of its own.
+
+"""
+const VERSION: str = "0.1.0"
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, Sys } {
+        let args = std.os.args()
+        let word = if args.len() > 0 { args[0].clone() } else { "" }
+        match word {
+            "help" | "-h" | "--help" => {
+                std.sys.Stdio.write_out(HELP) catch { _ => () }
+                return 0
+            }
+            "version" | "--version" => {
+                std.sys.Stdio.write_out("cli-touch $VERSION\n") catch { _ => () }
+                return 0
+            }
+            "" | "show" | "hide" | "quit" => ()
+            _ => {
+                std.sys.Stdio.eprintln("cli-touch: no such word: $word. Try: cli-touch help")
+                return 2
+            }
+        }
+        try {
+            // Just after installing or logging in, the desktop can take a moment to know that this program may type.
+            let tries: u64 = 0
+            while !run(word, tries == 9)? && tries < 9 {
+                std.time.sleep(std.time.millis(500))
+                tries += 1
+            }
+            0
+        } catch {
+            std.os.Errno { code } => {
+                // The desktop closing is how it usually ends.
+                if code == std.os.EPIPE || code == std.os.ECONNRESET { return 0 }
+                std.sys.Stdio.eprintln("cli-touch: stopped, error $code")
+                1
+            }
+            std.Malformed { .. } => 1
+        }
+    }
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1000000 }
+
+/// False if the desktop doesn't let it type yet.
+priv fn run(word: str, last: bool) -> bool needs { Sys, std.sys.Env, std.sys.Fs, std.sys.Stdio, std.sys.Clock } fails { std.os.Errno, std.Malformed } {
+    let given = std.sys.Env.var("WAYLAND_SOCKET")
+    let folder = std.sys.Env.var("XDG_RUNTIME_DIR") ?? "/tmp"
+    let door_path = "$folder/cli-touch"
+    let fd: i32 = -1
+    let door: i32 = -1
+    if given is .Some(n) {
+        fd = (std.num.parse_u64(n) ?? 0).to_i32()
+    } else {
+        // If the panel is already running, it gets the word and this copy is done.
+        let other = open_socket(door_path) ?? -1
+        if other >= 0 {
+            let say = if word.is_empty() { "toggle" } else { word }
+            send(other, say, -1)?
+            let _ = Sys.close(other)
+            return true
+        }
+        if word == "quit" || word == "hide" { return true }
+        let name = std.sys.Env.var("WAYLAND_DISPLAY") ?? "wayland-0"
+        fd = open_socket(if name.starts_with("/") { name } else { "$folder/$name" }) ?? -1
+        if fd < 0 {
+            std.sys.Stdio.eprintln("cli-touch: no Wayland desktop found")
+            return true
+        }
+        provide { std.mem.Arena } { let _ = Sys.unlink(std.ffi.CStr.from_str(door_path)?) }
+        door = Sys.socket(1, 1 | 0x80000, 0)?
+        let _ = Sys.bind(door, sock_addr(door_path), 110)?
+        let _ = Sys.listen(door, 4)?
+    }
+    let conf = match std.sys.Env.var("XDG_CONFIG_HOME") { .Some(c) => c, .None => "${std.sys.Env.var("HOME") ?? "/tmp"}/.config" }
+    let file = "$conf/cli-touch"
+    let settings = Settings.read(std.sys.Fs.read_text(file) ?? "")
+    let a = App {
+        fd
+        out: Out.new()
+        g: Globals {}
+        method: given.is_some()
+        buffers: [Buffer {}; 2]
+        board: Board.new(if settings.big { Page.Letters } else { Page.Full })
+        canvas: Canvas.new()?
+        settings
+    }
+    a.last = 2
+    a.say(DISPLAY, 1, [2])
+    // The answer to this comes after the list of what the desktop has.
+    let listed = a.id()
+    a.say(DISPLAY, 0, [listed])
+    let input = std.bytes.Bytes.new()
+    let chunk: Vec<u8> = Vec.filled(65536, 0)
+    let started = false
+    while !a.quit {
+        a.flush()?
+        let wait = if a.board.wait(now_ms()) is .Some(ms) { ms.to_i32() } else { -1 }
+        let none = Poll { fd: -1, events: 1, revents: 0 }
+        let polls = Polls { items: [Poll { fd, ..none }, Poll { fd: door, ..none }] }
+        let _ = Sys.poll(mut polls, 2, wait) catch { e => if e.code == std.os.EINTR { continue } else { fail e } }
+        let now = now_ms()
+        if polls.items[0].revents != 0 {
+            let n = Sys.recv(fd, mut chunk.slice_mut(0, 65536), 0)?
+            if n <= 0 { return true }
+            input.push_bytes(chunk.view_of()[0..n.to_u64()])
+            let at: u64 = 0
+            while next_message(input.view_of(), at) is .Some(m) {
+                at += m.body.len() + 8
+                if m.object == listed && !started {
+                    started = true
+                    if a.g.fake == 0 && !last && !a.method {
+                        let _ = Sys.close(fd)
+                        let _ = Sys.close(door)
+                        return false
+                    }
+                    if !a.can_run() { return true }
+                    if !a.method { a.want = .Keys }
+                } else { a.event(m, now) }
+            }
+            let rest = input.view_of()[at..input.len()].to_vec()
+            input.clear()
+            input.push_bytes(rest)
+        }
+        if polls.items[1].revents != 0 {
+            let c = Sys.accept(door, 0, 0) ?? -1
+            if c >= 0 {
+                let n = Sys.recv(c, mut chunk.slice_mut(0, 16), 0) ?? 0
+                let asked = std.text.from_utf8_slice(chunk.view_of()[0..std.num.max(n, 0).to_u64()]) catch { _ => "" }
+                let _ = Sys.close(c)
+                match asked {
+                    "show" => a.want = .Keys
+                    "hide" => a.put_away()
+                    "quit" => a.quit = true
+                    "toggle" => if a.want == .Keys { a.put_away() } else { a.want = .Keys }
+                    _ => ()
+                }
+            }
+        }
+        a.board.tick(now)
+        if a.board.hide {
+            a.board.hide = false
+            a.put_away()
+        }
+        if a.board.size { a.settings.size = a.settings.next_size() }
+        let big = a.board.phone()
+        if a.board.size || big != a.settings.big {
+            a.board.size = false
+            a.settings.big = big
+            std.sys.Fs.make_dir_all(conf) catch { _ => () }
+            std.sys.write_text(file, a.settings.write()) catch { _ => () }
+        }
+        a.type_out()
+        if started {
+            a.settle()
+            provide { std.mem.Arena } { a.draw()? }
+        }
+    }
+    a.board.release()
+    a.type_out()
+    a.flush()?
+    if door >= 0 {
+        provide { std.mem.Arena } { let _ = Sys.unlink(std.ffi.CStr.from_str(door_path)?) }
+    }
+    true
+}
+
+/// Hidden, the panel leaves a small button. The desktop's own keyboard leaves nothing, because the desktop brings it back.
+pub fn App.put_away(mut a: App) {
+    a.board.release()
+    a.want = if a.method { Shape.Gone } else { Shape.Button }
+}
+
+/// Says what is missing, if something is.
+pub fn App.can_run(a: App) -> bool needs { std.sys.Stdio } {
+    let missing = if a.g.compositor == 0 || a.g.shm == 0 || a.g.outputs == 0 {
+        "what every desktop should have"
+    } else if a.g.fake == 0 {
+        "leave to type. It needs KDE Plasma, and its .desktop file has to be installed"
+    } else if a.method && (a.g.method == 0 || a.g.panel == 0) {
+        "a place for an on-screen keyboard"
+    } else if !a.method && a.g.layers == 0 {
+        "panels"
+    } else { return true }
+    std.sys.Stdio.eprintln("cli-touch: this desktop doesn't give $missing")
+    false
+}

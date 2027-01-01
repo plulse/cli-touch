@@ -1,2 +1,41 @@
-# cli-touch
-linux touchscreen keyboard
+# CLI Touch
+
+An on-screen keyboard for KDE Plasma on Wayland, made for a touchscreen with CachyOS. It is written in [Blood](https://github.com/anomalyco/blood) 0.0.30, and the only library it links is the C library.
+
+## Two ways to use it
+
+- **As Plasma's own keyboard:** choose CLI Touch in System Settings, Keyboard, Virtual Keyboard. It opens when you touch a text box. Plasma allows one of these at a time, so this takes the place of Fcitx if that is chosen there.
+- **As a panel:** start CLI Touch from the menu. It stays along the bottom, windows make room for it, and Hide turns it into a small button in the corner. Starting it again shows or hides it.
+
+## Keys
+
+- **PC page:** a whole US keyboard. A key is down for as long as the finger is on it, so it repeats and works in games.
+- **Big page:** larger keys, as on a phone. Hold a letter for its number, symbol and accents, and slide along the space bar to move the cursor.
+- **Ctrl, Alt, Shift, AltGr:** tap for the next key, tap twice to lock (on the Big page, two quick taps on Shift give capitals), or hold with another finger.
+- **Super:** tap for the menu. Hold it for half a second to use it with the next key.
+- **Fn:** Home, End, Page Up and Down, Insert, sound and music keys, and Size.
+
+Its two settings, the size and the page, are in `~/.config/cli-touch`. It has no internet access, and it remembers nothing that is typed.
+
+## Building
+
+    blood test
+    BLOOD_CPU=generic blood build -o cli-touch
+    ./install.sh
+
+`./install.sh remove` takes it away. Plasma only lets a program type if its `.desktop` file says so and gives its exact path, so it has to be installed to run.
+
+## Files
+
+- `keys.blood`: the pages and their keys.
+- `board.blood`: what touches do. It knows nothing of screens, so the tests cover it fully.
+- `paint.blood`, `look.blood`: drawing letters and keys.
+- `wire.blood`, `sys.blood`, `app.blood`: speaking Wayland, without a library for it.
+- `main.blood`: starting, waiting for touches, and the commands.
+- `settings.blood`: the settings file.
+- `hack.blood`: the Hack font, made by `tools/font.sh`.
+
+## Good to know
+
+- The keys are US keys, so the keyboard layout in Plasma should be a US one.
+- Plasma takes three or more fingers at once as a gesture, so the third finger doesn't type.

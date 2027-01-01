@@ -1,0 +1,200 @@
+namespace touch
+
+/// Touches the middle of the key with this name.
+fn touch_key(mut b: Board, name: str, id: i32, now: u64) {
+    for k in b.layout.keys {
+        if k.label == name {
+            b.down(id, k.x.to_f64() + k.w.to_f64() / 2.0, k.row.to_f64() + 0.5, now)
+            return
+        }
+    }
+    assert false
+}
+
+fn tap(mut b: Board, name: str, now: u64) {
+    touch_key(mut b, name, 0, now)
+    b.up(0, now + 50)
+}
+
+/// What came out, as "+30 -30 é".
+fn said(mut b: Board) -> str {
+    let s = ""
+    for o in b.out {
+        if !s.is_empty() { s.push(" ") }
+        match o {
+            .Key(c, d) => s.push("${if d { "+" } else { "-" }}$c")
+            .Char(c) => s.push(one(c))
+        }
+    }
+    b.out.clear()
+    s
+}
+
+test "a key on the full keyboard is down while the finger is" {
+    let b = Board.new(.Full)
+    touch_key(mut b, "a", 1, 0)
+    assert said(mut b) == "+30"
+    b.up(1, 900)
+    assert said(mut b) == "-30"
+}
+
+test "Ctrl waits for one key" {
+    let b = Board.new(.Full)
+    tap(mut b, "Ctrl", 0)
+    assert said(mut b) == "+29"
+    tap(mut b, "c", 100)
+    assert said(mut b) == "+46 -29 -46"
+    tap(mut b, "c", 200)
+    assert said(mut b) == "+46 -46"
+}
+
+test "Alt locks for going through windows" {
+    let b = Board.new(.Full)
+    tap(mut b, "Alt", 0)
+    tap(mut b, "Alt", 100)
+    tap(mut b, "Tab", 200)
+    tap(mut b, "Tab", 300)
+    tap(mut b, "Alt", 400)
+    assert said(mut b) == "+56 +15 -15 +15 -15 -56"
+}
+
+test "two fingers make a shortcut, and nothing waits after it" {
+    let b = Board.new(.Full)
+    touch_key(mut b, "Ctrl", 1, 0)
+    touch_key(mut b, "v", 2, 100)
+    b.up(2, 200)
+    b.up(1, 300)
+    assert said(mut b) == "+29 +47 -47 -29"
+    tap(mut b, "v", 400)
+    assert said(mut b) == "+47 -47"
+}
+
+test "a tap on Super opens the menu, and holding it waits for a key" {
+    let b = Board.new(.Full)
+    tap(mut b, "Super", 0)
+    assert said(mut b) == "+125 -125"
+    touch_key(mut b, "Super", 1, 1000)
+    b.up(1, 1500)
+    tap(mut b, "d", 1600)
+    assert said(mut b) == "+125 +32 -125 -32"
+}
+
+test "Caps changes letters and not digits" {
+    let b = Board.new(.Full)
+    tap(mut b, "Caps", 0)
+    tap(mut b, "a", 100)
+    assert said(mut b) == "+42 +30 -42 -30"
+    tap(mut b, "1", 200)
+    assert said(mut b) == "+2 -2"
+}
+
+test "big letters type when the finger lifts" {
+    let b = Board.new(.Letters)
+    touch_key(mut b, "a", 1, 0)
+    assert said(mut b) == ""
+    b.up(1, 50)
+    assert said(mut b) == "+30 -30"
+}
+
+test "Shift on the big page: once, and twice for capitals" {
+    let b = Board.new(.Letters)
+    tap(mut b, "Shift", 0)
+    tap(mut b, "a", 500)
+    tap(mut b, "a", 600)
+    assert said(mut b) == "+42 +30 -30 -42 +30 -30"
+    tap(mut b, "Shift", 1000)
+    tap(mut b, "Shift", 1200)
+    assert b.caps
+    let _ = said(mut b)
+    tap(mut b, "b", 1400)
+    tap(mut b, "b", 1500)
+    assert said(mut b) == "+42 +48 -48 -42 +42 +48 -48 -42"
+    tap(mut b, "Shift", 3000)
+    assert !b.caps
+}
+
+test "holding a letter offers more" {
+    let b = Board.new(.Letters)
+    touch_key(mut b, "e", 1, 0)
+    assert b.wait(100) == .Some(300)
+    b.tick(400)
+    b.up(1, 500)
+    assert said(mut b) == "+4 -4"
+    touch_key(mut b, "e", 1, 1000)
+    b.tick(1400)
+    b.move_to(1, b.fingers[0].x + 4.0)
+    b.up(1, 1500)
+    assert said(mut b) == "é"
+    tap(mut b, "Shift", 2000)
+    let _ = said(mut b)
+    touch_key(mut b, "e", 1, 2100)
+    b.tick(2500)
+    b.move_to(1, b.fingers[0].x + 4.0)
+    b.up(1, 2600)
+    assert said(mut b) == "É -42"
+}
+
+test "symbols bring Shift with them" {
+    let b = Board.new(.Symbols)
+    tap(mut b, "@", 0)
+    assert said(mut b) == "+42 +3 -3 -42"
+    tap(mut b, "-", 100)
+    assert said(mut b) == "+12 -12"
+    touch_key(mut b, "5", 1, 200)
+    assert said(mut b) == ""
+    b.up(1, 250)
+    assert said(mut b) == "+6 -6"
+}
+
+test "a finger along the space bar moves the cursor and types no space" {
+    let b = Board.new(.Letters)
+    touch_key(mut b, "", 1, 0)
+    b.move_to(1, b.fingers[0].x + 4.5)
+    b.move_to(1, b.fingers[0].x - 2.0)
+    b.up(1, 300)
+    assert said(mut b) == "+106 -106 +106 -106 +105 -105"
+    tap(mut b, "", 400)
+    assert said(mut b) == "+57 -57"
+}
+
+test "hiding lets go of every key" {
+    let b = Board.new(.Full)
+    tap(mut b, "Ctrl", 0)
+    touch_key(mut b, "a", 1, 50)
+    tap(mut b, "Alt", 100)
+    touch_key(mut b, "Shift", 2, 150)
+    let _ = said(mut b)
+    b.release()
+    assert said(mut b) == "-30 -42 -56"
+    b.up(1, 300)
+    assert said(mut b) == ""
+}
+
+/// Any mess of touches has to leave no key down once the fingers are off and the keyboard is hidden.
+test "nothing stays down" (seed: u64, mut random: std.Tape) {
+    let pages = [Page.Full, Page.Letters, Page.Symbols, Page.Media]
+    let b = Board.new(pages[random.pick(4)])
+    let now: u64 = 0
+    for _i in 0..random.pick(60) {
+        now += random.pick(600)
+        let id = random.pick(4).to_i32()
+        let x = random.pick(600).to_f64() / 10.0
+        let y = random.pick(60).to_f64() / 10.0
+        match random.pick(4) { 0 | 1 => b.down(id, x, y, now), 2 => b.move_to(id, x), _ => b.up(id, now) }
+        b.tick(now)
+    }
+    b.release()
+    let down: Vec<u32> = []
+    for o in b.out {
+        if o is .Key(c, d) {
+            if d {
+                assert !down.contains(c)
+                down.push(c)
+            } else {
+                assert down.contains(c)
+                down.retain { k => k != c }
+            }
+        }
+    }
+    assert down.is_empty()
+}

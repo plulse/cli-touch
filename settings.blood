@@ -1,0 +1,31 @@
+namespace touch
+
+/// What is remembered: how big the keys are, in percent, and which keys to start with.
+@derive(Copy, Eq, Show)
+pub struct Settings {
+    size: u32 = 100
+    big: bool = false
+}
+
+pub fn Settings.read(s: str) -> Settings {
+    let out = Settings {}
+    for line in s.lines() {
+        if line.starts_with("size=") {
+            let n = std.num.parse_u64(line[5..line.len()].trim()) ?? 100
+            out.size = std.num.clamp(n, 60, 150).to_u32()
+        }
+        if line.trim() == "keys=big" { out.big = true }
+    }
+    out
+}
+
+pub fn Settings.write(s: Settings) -> str { "size=${s.size}\nkeys=${if s.big { "big" } else { "pc" }}\n" }
+
+/// Goes through the sizes in turn.
+pub fn Settings.next_size(s: Settings) -> u32 { if s.size < 100 { 100 } else if s.size < 120 { 120 } else if s.size < 140 { 140 } else { 80 } }
+
+test "settings are read back, and nonsense is left out" {
+    for s in [Settings {}, Settings { size: 120, big: true }, Settings { size: 80 }] { assert Settings.read(s.write()) == s }
+    assert Settings.read("size=banana\nkeys=7\n\n???") == Settings {}
+    assert Settings.read("size=99999") == Settings { size: 150 }
+}

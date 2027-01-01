@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=CLI Touch
+Comment=On-screen keyboard
+Exec=/usr/bin/cli-touch
+Icon=input-keyboard-virtual
+Terminal=false
+Categories=Utility;Accessibility;
+Keywords=keyboard;touch;osk;virtual;
+X-KDE-Wayland-VirtualKeyboard=true
+X-KDE-Wayland-Interfaces=org_kde_kwin_fake_input

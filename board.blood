@@ -1,0 +1,400 @@
+namespace touch
+
+/// What the fingers do to the keys. It knows nothing of screens: touches and times go in, key presses come out.
+priv const HOLD_MS: u64 = 400
+priv const TWICE_MS: u64 = 350
+/// How far a finger on the space bar goes for one step of the cursor, in quarters of a key.
+priv const STEP: f64 = 2.0
+
+@derive(Copy, Eq, Show)
+pub enum Send {
+    /// A key goes down or up.
+    Key(u32, bool)
+    /// A character that is not on a US keyboard.
+    Char(u32)
+}
+
+/// Off, held for the next key, or held until it is tapped again.
+@derive(Copy, Eq, Show)
+pub enum Hold { Off, Once, Locked }
+
+pub struct Finger {
+    id: i32
+    key: u64
+    since: u64
+    from_x: f64
+    x: f64
+    /// Which of the key's extra characters is under the finger, when they show.
+    pick: Option<u64> = .None
+    /// A space bar that moves the cursor types no space.
+    slid: bool = false
+    steps: i64 = 0
+    /// The key was used while it was held, as in Ctrl with C.
+    used: bool = false
+    /// It has done what it does, and lifting it does nothing more.
+    spent: bool = false
+}
+
+pub struct Board {
+    page: Page
+    layout: Layout
+    mods: [Hold; 5]
+    caps: bool = false
+    fingers: Vec<Finger> = []
+    out: Vec<Send> = []
+    last_shift: u64 = 0
+    /// Things for the window to do.
+    hide: bool = false
+    size: bool = false
+    /// The whole picture has changed, not just some keys.
+    fresh: bool = true
+    /// Which keys look different from the last picture.
+    dirty: Vec<u64> = []
+}
+
+pub fn Board.new(page: Page) -> Board {
+    Board { page, layout: Layout.of(page), mods: [Hold.Off; 5] }
+}
+
+/// The pages with bigger keys work as a phone does: a key types when the finger lifts, and holding it offers more.
+/// On the full keyboard each key is down for as long as the finger is, so repeating and games work.
+pub fn Board.phone(b: Board) -> bool { b.page is .Letters | .Symbols }
+
+pub fn Board.go(mut b: Board, page: Page) {
+    b.page = page
+    b.layout = Layout.of(page)
+    b.fresh = true
+}
+
+pub fn Board.finger_on(b: Board, key: u64) -> bool {
+    for f in b.fingers { if f.key == key && !f.spent { return true } }
+    false
+}
+
+/// A modifier is down if it is on, or if a finger is on its key.
+pub fn Board.mod_down(b: Board, m: u64) -> bool {
+    if b.mods[m] != .Off { return true }
+    for f in b.fingers {
+        if !f.spent && b.layout.keys[f.key].act == .Mod(m) { return true }
+    }
+    false
+}
+
+/// If letters come out as capitals.
+pub fn Board.upper(b: Board) -> bool { b.caps || b.mod_down(SHIFT) }
+
+pub fn Board.mark_all(mut b: Board) { b.fresh = true }
+
+priv fn is_letter(label: str) -> bool {
+    if label.len() != 1 { return false }
+    let c = label.byte(0)
+    c >= 'a' && c <= 'z'
+}
+
+/// The key at a place measured in quarters of a key across, and rows down. The nearest key in the row counts, so there are no dead edges.
+pub fn Board.key_at(b: Board, x: f64, y: f64) -> u64 {
+    let row = std.num.clamp(y, 0.0, b.layout.rows.to_f64() - 0.01).to_u32()
+    let best: u64 = 0
+    let far: f64 = 1000000.0
+    for i in 0..b.layout.keys.len() {
+        let k = b.layout.keys[i]
+        if k.row != row { continue }
+        let l = k.x.to_f64()
+        let r = (k.x + k.w).to_f64()
+        let d = if x < l { l - x } else if x >= r { x - r } else { -1.0 }
+        if d < far {
+            far = d
+            best = i
+        }
+    }
+    best
+}
+
+/// Lets go of what was held for one key only.
+pub fn Board.used_once(mut b: Board) {
+    for m in 0..5 {
+        if b.mods[m] == .Once {
+            b.mods[m] = .Off
+            if !b.mod_down(m) { b.out.push(.Key(mod_code(m), false)) }
+            b.mark_all()
+        }
+    }
+    for i in 0..b.fingers.len() {
+        if !b.fingers[i].spent && b.layout.keys[b.fingers[i].key].act is .Mod(_) { b.fingers[i].used = true }
+    }
+}
+
+pub fn Board.code(mut b: Board, code: u32, shift: bool) {
+    let add = shift && !b.mod_down(SHIFT)
+    if add { b.out.push(.Key(SHIFT_CODE, true)) }
+    b.out.push(.Key(code, true))
+    b.out.push(.Key(code, false))
+    if add { b.out.push(.Key(SHIFT_CODE, false)) }
+    b.used_once()
+}
+
+/// Types one character, by its key if it has one, so that Ctrl and the desktop's shortcuts work with it.
+pub fn Board.char(mut b: Board, c: u32) {
+    if us(c) is .Some(k) { b.code(k.0, k.1) } else {
+        b.out.push(.Char(c))
+        b.used_once()
+    }
+}
+
+/// The characters that holding this key offers, in capitals if Shift is on.
+pub fn Board.more(b: Board, key: u64) -> Vec<str> {
+    let all = letters_of(b.layout.keys[key].more)
+    if !b.upper() { return all }
+    let v: Vec<str> = []
+    for s in all { v.push(capital(s)) }
+    v
+}
+
+priv fn capital(s: str) -> str {
+    let c = first(s)
+    let low = (c >= 0xe0 && c <= 0xfe && c != 0xf7) || (c >= 'a' && c <= 'z')
+    let odd = c == 0x101 || c == 0x113 || c == 0x12b || c == 0x14d || c == 0x16b || c == 0x153 || c == 0x161 || c == 0x15b || c == 0x10d || c == 0x107 || c == 0x144
+    let even = c == 0x17e || c == 0x17a || c == 0x142
+    if low { one(c - 32) } else if c == 0xff { "Ÿ" } else if odd || even { one(c - 1) } else { s.clone() }
+}
+
+priv fn one(c: u32) -> str {
+    let b = std.bytes.Bytes.new()
+    if c < 0x80 { b.push_byte(c.to_u8()) } else if c < 0x800 {
+        b.push_byte((0xc0 | (c >> 6)).to_u8())
+        b.push_byte((0x80 | (c & 0x3f)).to_u8())
+    } else {
+        b.push_byte((0xe0 | (c >> 12)).to_u8())
+        b.push_byte((0x80 | ((c >> 6) & 0x3f)).to_u8())
+        b.push_byte((0x80 | (c & 0x3f)).to_u8())
+    }
+    b.to_str() catch { _ => "" }
+}
+
+pub fn Board.down(mut b: Board, id: i32, x: f64, y: f64, now: u64) {
+    b.up(id, now)
+    let at = b.key_at(x, y)
+    let act = b.layout.keys[at].act
+    // Two fingers on one key are one press of it.
+    let twice = b.finger_on(at)
+    let was_down = if act is .Mod(m) { b.mod_down(m) } else { false }
+    b.fingers.push(Finger { id, key: at, since: now, from_x: x, x, spent: twice })
+    b.dirty.push(at)
+    if twice { return }
+    match act {
+        .Mod(m) => {
+            if !was_down { b.out.push(.Key(mod_code(m), true)) }
+            b.mark_all()
+        }
+        .Code(c) => {
+            let cap = b.caps && is_letter(b.layout.keys[at].label)
+            if b.phone() && (is_typed(b.layout.keys[at]) || c == SPACE) { return }
+            if cap && !b.mod_down(SHIFT) {
+                b.out.push(.Key(SHIFT_CODE, true))
+                b.out.push(.Key(c, true))
+                b.out.push(.Key(SHIFT_CODE, false))
+            } else { b.out.push(.Key(c, true)) }
+            b.used_once()
+        }
+        .Caps => {
+            b.caps = !b.caps
+            b.mark_all()
+        }
+        .Fn => b.go_keeping(if b.page is .Full { Page.Media } else { Page.Full })
+        _ => ()
+    }
+}
+
+/// A key with a character on it, and not a word such as Enter.
+priv fn is_typed(k: Key) -> bool { k.act is .Char(_) || k.label.len() == 1 && k.act is .Code(_) }
+
+/// The two full pages have their keys in the same places, so fingers can stay where they are.
+pub fn Board.go_keeping(mut b: Board, page: Page) {
+    for i in 0..b.fingers.len() {
+        if b.fingers[i].spent { continue }
+        let k = b.layout.keys[b.fingers[i].key]
+        if k.row == 0 {
+            if k.act is .Code(c) { b.out.push(.Key(c, false)) }
+            b.fingers[i].spent = true
+        }
+    }
+    b.go(page)
+}
+
+pub fn Board.find(b: Board, id: i32) -> Option<u64> {
+    for i in 0..b.fingers.len() { if b.fingers[i].id == id { return .Some(i) } }
+    .None
+}
+
+pub fn Board.move_to(mut b: Board, id: i32, x: f64) {
+    let .Some(i) = b.find(id) else { return }
+    b.fingers[i].x = x
+    if b.fingers[i].spent || !b.phone() { return }
+    let key = b.fingers[i].key
+    if b.fingers[i].pick is .Some(old) {
+        let n = b.more(key).len()
+        let new = b.pick_at(key, x, n)
+        if new != old {
+            b.fingers[i].pick = .Some(new)
+            b.mark_all()
+        }
+        return
+    }
+    if b.layout.keys[key].act == .Code(SPACE) {
+        let steps = ((x - b.fingers[i].from_x) / STEP).to_i64()
+        while b.fingers[i].steps != steps {
+            let right = b.fingers[i].steps < steps
+            b.fingers[i].steps += if right { 1 } else { -1 }
+            b.fingers[i].slid = true
+            let c: u32 = if right { 106 } else { 105 }
+            // Another finger can be on the arrow key itself, and then that key is down already.
+            if b.code_held(c) { continue }
+            b.out.push(.Key(c, true))
+            b.out.push(.Key(c, false))
+        }
+    }
+}
+
+pub fn Board.code_held(b: Board, code: u32) -> bool {
+    for f in b.fingers { if !f.spent && b.layout.keys[f.key].act == .Code(code) { return true } }
+    false
+}
+
+/// Where the row of extra characters starts, so that it stays on the keyboard with the first one over the key.
+pub fn Board.more_from(b: Board, key: u64, n: u64) -> f64 {
+    let wide = 4.0 * n.to_f64()
+    let k = b.layout.keys[key]
+    let start = k.x.to_f64() + k.w.to_f64() / 2.0 - 2.0
+    std.num.max(0.0, std.num.min(start, b.layout.wide.to_f64() - wide))
+}
+
+pub fn Board.pick_at(b: Board, key: u64, x: f64, n: u64) -> u64 {
+    let at = (x - b.more_from(key, n)) / 4.0
+    if at < 0.0 { 0 } else { std.num.min(at.to_u64(), n - 1) }
+}
+
+pub fn Board.up(mut b: Board, id: i32, now: u64) {
+    let .Some(i) = b.find(id) else { return }
+    if b.fingers[i].spent {
+        b.fingers.retain { f => f.id != id }
+        b.mark_all()
+        return
+    }
+    let key = b.fingers[i].key
+    let act = b.layout.keys[key].act
+    let pick = b.fingers[i].pick
+    let slid = b.fingers[i].slid
+    let used = b.fingers[i].used
+    let since = b.fingers[i].since
+    b.fingers.retain { f => f.id != id }
+    b.dirty.push(key)
+    match act {
+        .Mod(m) => b.mod_up(m, used, since, now)
+        .Code(c) => {
+            if !b.phone() || !(is_typed(b.layout.keys[key]) || c == SPACE) {
+                b.out.push(.Key(c, false))
+                return
+            }
+            if slid { return }
+            if pick is .Some(p) {
+                let c = first(b.more(key)[p])
+                b.char(c)
+                b.mark_all()
+                return
+            }
+            // On the symbol page the key is named for its character, which can need Shift.
+            let named = us(first(b.layout.keys[key].label))
+            let shift = if c == SPACE { false } else if named is .Some(k) && k.1 { true } else { b.caps && is_letter(b.layout.keys[key].label) }
+            b.code(c, shift)
+        }
+        .Char(c) => b.char(if pick is .Some(p) { first(b.more(key)[p]) } else { c })
+        .Symbols => {
+            b.lift_all()
+            b.go(if b.page is .Symbols { Page.Letters } else { Page.Symbols })
+        }
+        .Swap => {
+            b.release()
+            b.go(if b.phone() { Page.Full } else { Page.Letters })
+        }
+        .Hide => {
+            b.release()
+            b.hide = true
+        }
+        .Size => b.size = true
+        _ => ()
+    }
+}
+
+/// A tapped modifier waits for the next key, a second tap locks it, and a third lets it go.
+/// Super opens the menu when tapped, as it does on a real keyboard, and waits for a key when held.
+pub fn Board.mod_up(mut b: Board, m: u64, used: bool, since: u64, now: u64) {
+    b.mark_all()
+    let was = b.mods[m]
+    let now_is: Hold = if used { was } else if m == SUPER {
+        if was == .Off && now - since >= HOLD_MS { Hold.Once } else { Hold.Off }
+    } else if m == SHIFT && b.phone() {
+        if b.caps {
+            b.caps = false
+            Hold.Off
+        } else if was == .Once {
+            if now - b.last_shift < TWICE_MS { b.caps = true }
+            Hold.Off
+        } else { Hold.Once }
+    } else {
+        match was { .Off => Hold.Once, .Once => Hold.Locked, .Locked => Hold.Off }
+    }
+    if m == SHIFT { b.last_shift = now }
+    b.mods[m] = now_is
+    if !b.mod_down(m) { b.out.push(.Key(mod_code(m), false)) }
+}
+
+/// How long until a held key has something to do.
+pub fn Board.wait(b: Board, now: u64) -> Option<u64> {
+    let best: Option<u64> = .None
+    for f in b.fingers {
+        if !b.holds(f) { continue }
+        let due = f.since + HOLD_MS
+        let left = if due > now { due - now } else { 0 }
+        best = .Some(if best is .Some(o) { std.num.min(o, left) } else { left })
+    }
+    best
+}
+
+pub fn Board.holds(b: Board, f: Finger) -> bool {
+    b.phone() && !f.spent && f.pick.is_none() && b.layout.keys[f.key].more != ""
+}
+
+pub fn Board.tick(mut b: Board, now: u64) {
+    for i in 0..b.fingers.len() {
+        if b.holds(b.fingers[i]) && now >= b.fingers[i].since + HOLD_MS {
+            let key = b.fingers[i].key
+            let n = b.more(key).len()
+            let p = b.pick_at(key, b.fingers[i].x, n)
+            b.fingers[i].pick = .Some(p)
+            b.mark_all()
+        }
+    }
+}
+
+/// Lets go of everything, so that no key stays down when the keyboard goes away.
+pub fn Board.release(mut b: Board) {
+    b.lift_all()
+    for m in 0..5 {
+        if b.mods[m] != .Off { b.out.push(.Key(mod_code(m), false)) }
+        b.mods[m] = .Off
+    }
+    b.mark_all()
+}
+
+/// Ends what every finger is doing, as when the keys under them change. Lifting them later does nothing.
+pub fn Board.lift_all(mut b: Board) {
+    for i in 0..b.fingers.len() {
+        if b.fingers[i].spent { continue }
+        b.fingers[i].spent = true
+        b.fingers[i].pick = .None
+        let act = b.layout.keys[b.fingers[i].key].act
+        let late = b.phone() && is_typed(b.layout.keys[b.fingers[i].key])
+        if act is .Code(c) && !late && !(b.phone() && c == SPACE) { b.out.push(.Key(c, false)) }
+        if act is .Mod(m) && !b.mod_down(m) { b.out.push(.Key(mod_code(m), false)) }
+    }
+}

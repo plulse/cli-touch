@@ -1,0 +1,87 @@
+namespace touch
+
+/// How big everything is, in real pixels.
+@derive(Copy)
+pub struct Box { x: i64, y: i64, w: i64, h: i64 }
+
+/// Where a key is drawn. Rounding the edges and not the widths keeps the gaps even.
+pub fn Board.place(b: Board, key: u64, c: Canvas) -> Box {
+    let k = b.layout.keys[key]
+    let w = c.wide.to_f64() / b.layout.wide.to_f64()
+    let h = c.tall.to_f64() / b.layout.rows.to_f64()
+    let gap = b.gap(c)
+    let x0 = (k.x.to_f64() * w + 0.5).to_i64() + gap
+    let x1 = ((k.x + k.w).to_f64() * w + 0.5).to_i64() - gap
+    let y0 = (k.row.to_f64() * h + 0.5).to_i64() + gap
+    let y1 = ((k.row + 1).to_f64() * h + 0.5).to_i64() - gap
+    Box { x: x0, y: y0, w: x1 - x0, h: y1 - y0 }
+}
+
+/// Half the space between two keys.
+pub fn Board.gap(b: Board, c: Canvas) -> i64 {
+    std.num.max(1, (c.tall.to_f64() / b.layout.rows.to_f64() * 0.045).to_i64())
+}
+
+pub fn Board.draw_key(b: Board, key: u64, mut c: Canvas) {
+    let k = b.layout.keys[key]
+    let p = b.place(key, c)
+    let held = b.finger_on(key)
+    let on = match k.act {
+        .Mod(m) => b.mods[m] != .Off || b.mod_down(m)
+        .Caps => b.caps
+        .Fn => b.page is .Media
+        _ => false
+    }
+    let locked = match k.act { .Mod(m) => b.mods[m] == .Locked || (m == SHIFT && b.caps && b.phone()), .Caps => b.caps, _ => false }
+    let line = std.num.max(1, (p.h.to_f64() * 0.03).to_i64())
+    let ink = if held || locked { BLACK } else if on { LIGHT } else { GREEN }
+    c.fill(p.x, p.y, p.w, p.h, if held || locked { GREEN } else if on { DARK } else { BLACK })
+    c.frame(p.x, p.y, p.w, p.h, line, if held || locked || on { GREEN } else { DARK })
+    let mx = p.x.to_f64() + p.w.to_f64() / 2.0
+    let my = p.y.to_f64() + p.h.to_f64() / 2.0
+    let w = p.w.to_f64()
+    let h = p.h.to_f64()
+    let soft = if held || locked { BLACK } else { DIM }
+    let n = letters_of(k.label).len()
+    if n > 1 {
+        // A word is as big as fits.
+        let size = std.num.min(h * 0.34, w * 0.86 / (0.602 * n.to_f64()))
+        c.text(k.label, mx, my, size, ink)
+        return
+    }
+    let size = std.num.min(h * 0.46, w * 0.62)
+    if k.upper.is_empty() || is_letter(k.label) {
+        let s = if b.upper() && !k.upper.is_empty() { k.upper.clone() } else { k.label.clone() }
+        c.text(s, mx, my, size, ink)
+        if !k.more.is_empty() { c.text(letters_of(k.more)[0], p.x.to_f64() + w - size * 0.36, p.y.to_f64() + size * 0.42, size * 0.5, soft) }
+        return
+    }
+    // Two characters on one key: what it types now is big, and what Shift changes it to is small.
+    let up = b.mod_down(SHIFT)
+    c.text(if up { k.upper } else { k.label }, mx, my + h * 0.1, size, ink)
+    c.text(if up { k.label } else { k.upper }, p.x.to_f64() + w - size * 0.4, p.y.to_f64() + size * 0.46, size * 0.58, soft)
+}
+
+pub fn Board.draw(b: Board, mut c: Canvas) {
+    c.fill(0, 0, c.wide.to_i64(), c.tall.to_i64(), BLACK)
+    for i in 0..b.layout.keys.len() { b.draw_key(i, mut c) }
+    for f in b.fingers { if f.pick is .Some(p) { b.draw_more(f.key, p, mut c) } }
+}
+
+/// The row of extra characters, above the finger so that it can be seen.
+pub fn Board.draw_more(b: Board, key: u64, pick: u64, mut c: Canvas) {
+    let all = b.more(key)
+    let cell = c.wide.to_f64() / b.layout.wide.to_f64() * 4.0
+    let p = b.place(key, c)
+    let gap = b.gap(c)
+    let x0 = b.more_from(key, all.len()) * cell / 4.0
+    let y = std.num.max(0, p.y - p.h - 2 * gap)
+    let wide = (cell * all.len().to_f64()).to_i64()
+    c.fill(x0.to_i64() - gap, y - gap, wide + 2 * gap, p.h + 2 * gap, BLACK)
+    c.frame(x0.to_i64(), y, wide, p.h, std.num.max(2, gap / 2), GREEN)
+    for i in 0..all.len() {
+        let x = x0 + cell * i.to_f64()
+        if i == pick { c.fill(x.to_i64(), y, cell.to_i64(), p.h, GREEN) }
+        c.text(all[i], x + cell / 2.0, y.to_f64() + p.h.to_f64() / 2.0, std.num.min(p.h.to_f64() * 0.5, cell * 0.6), if i == pick { BLACK } else { LIGHT })
+    }
+}

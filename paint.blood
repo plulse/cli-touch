@@ -1,0 +1,267 @@
+namespace touch
+
+/// Colours as 0xRRGGBB, the same as in CLI Keyboard.
+const GREEN: u32 = 0x00eb46
+const DIM: u32 = 0x00962d
+const DARK: u32 = 0x005f1e
+const FILL: u32 = 0x003b13
+const LIGHT: u32 = 0xc8ffd5
+const BLACK: u32 = 0x000000
+
+/// Collects an outline as how much of each pixel it covers. Each edge adds its signed area, and adding those up along a row gives the cover.
+pub struct Ink {
+    wide: u64
+    tall: u64
+    cells: Vec<f32>
+    scale: f32
+    dx: f32
+    dy: f32
+    x: f32 = 0.0
+    y: f32 = 0.0
+    from_x: f32 = 0.0
+    from_y: f32 = 0.0
+}
+
+pub fn Ink.px(k: Ink, x: f32) -> f32 { x * k.scale + k.dx }
+
+pub fn Ink.py(k: Ink, y: f32) -> f32 { k.dy - y * k.scale }
+
+pub fn Ink.edge(mut k: Ink, x0: f32, y0: f32, x1: f32, y1: f32) {
+    if y0 == y1 { return }
+    let down = y0 < y1
+    let sign: f32 = if down { 1.0 } else { -1.0 }
+    let ax = if down { x0 } else { x1 }
+    let ay = if down { y0 } else { y1 }
+    let bx = if down { x1 } else { x0 }
+    let by = if down { y1 } else { y0 }
+    let slope = (bx - ax) / (by - ay)
+    let top = std.num.max(ay, 0.0)
+    let end = std.num.min(by, k.tall.to_f32())
+    if top >= end { return }
+    let x = ax + (top - ay) * slope
+    let y = top
+    let row = top.to_u64()
+    while row < k.tall && y < end {
+        let next = std.num.min((row + 1).to_f32(), end)
+        let dy = next - y
+        let nx = x + slope * dy
+        let d = sign * dy
+        let l = std.num.max(std.num.min(x, nx), 0.0)
+        let r = std.num.max(std.num.max(x, nx), 0.0)
+        let base = row * (k.wide + 2)
+        let first_cell = std.num.min(l.to_u64(), k.wide)
+        let last_cell = std.num.min(r.to_u64(), k.wide)
+        if first_cell == last_cell {
+            let mid = (l + r) / 2.0 - first_cell.to_f32()
+            k.cells[base + first_cell] += d * (1.0 - mid)
+            k.cells[base + first_cell + 1] += d * mid
+        } else {
+            // The edge crosses several pixels of this row, so each gets its share.
+            let per = d / (r - l)
+            let at = l
+            let c = first_cell
+            while c <= last_cell {
+                let stop = if c == last_cell { r } else { (c + 1).to_f32() }
+                let part = per * (stop - at)
+                let mid = (at + stop) / 2.0 - c.to_f32()
+                k.cells[base + c] += part * (1.0 - mid)
+                k.cells[base + c + 1] += part * mid
+                at = stop
+                c += 1
+            }
+        }
+        x = nx
+        y = next
+        row += 1
+    }
+}
+
+impl text.font.OutlineSink for Ink {
+    fn move_to(mut sink: Ink, x: f32, y: f32) {
+        sink.x = sink.px(x)
+        sink.y = sink.py(y)
+        sink.from_x = sink.x
+        sink.from_y = sink.y
+    }
+    fn line_to(mut sink: Ink, x: f32, y: f32) {
+        let nx = sink.px(x)
+        let ny = sink.py(y)
+        sink.edge(sink.x, sink.y, nx, ny)
+        sink.x = nx
+        sink.y = ny
+    }
+    fn quad_to(mut sink: Ink, cx: f32, cy: f32, x: f32, y: f32) {
+        let x0 = sink.x
+        let y0 = sink.y
+        let x1 = sink.px(cx)
+        let y1 = sink.py(cy)
+        let x2 = sink.px(x)
+        let y2 = sink.py(y)
+        for i in 1..9 {
+            let t = i.to_f32() / 8.0
+            let u = 1.0 - t
+            let nx = u * u * x0 + 2.0 * u * t * x1 + t * t * x2
+            let ny = u * u * y0 + 2.0 * u * t * y1 + t * t * y2
+            sink.edge(sink.x, sink.y, nx, ny)
+            sink.x = nx
+            sink.y = ny
+        }
+    }
+    /// Hack has no cubic curves.
+    fn cubic_to(mut sink: Ink, c1x: f32, c1y: f32, c2x: f32, c2y: f32, x: f32, y: f32) { sink.line_to(x, y) }
+    fn close(mut sink: Ink) {
+        sink.edge(sink.x, sink.y, sink.from_x, sink.from_y)
+        sink.x = sink.from_x
+        sink.y = sink.from_y
+    }
+}
+
+pub struct Glyph {
+    wide: u64
+    tall: u64
+    left: i64
+    /// How far the top is above the line.
+    top: i64
+    step: f32
+    cover: Vec<u8>
+}
+
+/// A picture in memory, four bytes to a pixel, and the letters that were drawn before.
+pub struct Canvas {
+    wide: u64 = 0
+    tall: u64 = 0
+    bytes: Vec<u8> = []
+    font: Vec<u8>
+    glyphs: Map<u64, Glyph>
+    scratch: text.font.Scratch
+}
+
+pub fn Canvas.new() -> Canvas fails { std.Malformed } {
+    Canvas { font: std.enc.base64_decode_vec(HACK, .Standard)?, glyphs: Map.new(), scratch: text.font.Scratch.new() }
+}
+
+pub fn Canvas.resize(mut c: Canvas, wide: u64, tall: u64) {
+    if c.wide == wide && c.tall == tall { return }
+    c.wide = wide
+    c.tall = tall
+    c.bytes = Vec.filled(wide * tall * 4, 0)
+}
+
+/// A rectangle, cut off at the edges of the picture.
+pub fn Canvas.fill(mut c: Canvas, x: i64, y: i64, w: i64, h: i64, colour: u32) {
+    let x0 = std.num.clamp(x, 0, c.wide.to_i64()).to_u64()
+    let y0 = std.num.clamp(y, 0, c.tall.to_i64()).to_u64()
+    let x1 = std.num.clamp(x + w, 0, c.wide.to_i64()).to_u64()
+    let y1 = std.num.clamp(y + h, 0, c.tall.to_i64()).to_u64()
+    let r = (colour >> 16).to_u8()
+    let g = ((colour >> 8) & 255).to_u8()
+    let b = (colour & 255).to_u8()
+    for row in y0..y1 {
+        for col in x0..x1 {
+            let at = (row * c.wide + col) * 4
+            c.bytes[at] = b
+            c.bytes[at + 1] = g
+            c.bytes[at + 2] = r
+            c.bytes[at + 3] = 255
+        }
+    }
+}
+
+pub fn Canvas.frame(mut c: Canvas, x: i64, y: i64, w: i64, h: i64, line: i64, colour: u32) {
+    c.fill(x, y, w, line, colour)
+    c.fill(x, y + h - line, w, line, colour)
+    c.fill(x, y, line, h, colour)
+    c.fill(x + w - line, y, line, h, colour)
+}
+
+/// Draws a letter for the first time.
+priv fn make_glyph(font: [u8], ch: u32, size: f32, mut scratch: text.font.Scratch) -> Glyph fails { text.font.Error } {
+    let face = text.font.Face.from_bytes(font)?
+    let id = face.glyph_id(ch) ?? text.font.GlyphId.NOTDEF
+    let scale = size / face.metrics().units_per_em.to_f32()
+    let step = face.advance_width(id).to_f32() * scale
+    let .Some(b) = face.glyph_bounds(id)? else { return Glyph { wide: 0, tall: 0, left: 0, top: 0, step, cover: [] } }
+    let left = std.f32.floor(b.x_min.to_f32() * scale)
+    let top = std.f32.ceil(b.y_max.to_f32() * scale)
+    let wide = (std.f32.ceil(b.x_max.to_f32() * scale) - left).to_u64() + 1
+    let tall = (top - std.f32.floor(b.y_min.to_f32() * scale)).to_u64() + 1
+    let ink = Ink { wide, tall, cells: Vec.filled((wide + 2) * tall, 0.0), scale, dx: 0.0 - left, dy: top }
+    face.outline_into(id, mut scratch, mut ink)?
+    let cover: Vec<u8> = Vec.with_capacity(wide * tall)
+    for row in 0..tall {
+        let sum: f32 = 0.0
+        for col in 0..wide {
+            sum += ink.cells[row * (wide + 2) + col]
+            let a = std.num.min(if sum < 0.0 { 0.0 - sum } else { sum }, 1.0)
+            cover.push((a * 255.0 + 0.5).to_u8())
+        }
+    }
+    Glyph { wide, tall, left: left.to_i64(), top: top.to_i64(), step, cover: move cover }
+}
+
+priv fn mix(under: u8, over: u32, a: u32) -> u8 { ((under.to_u32() * (255 - a) + over * a + 127) / 255).to_u8() }
+
+/// Writes `s` with its middle at `x` and its capitals' middle at `y`. Hack's letters are all 0.602 wide.
+pub fn Canvas.text(mut c: Canvas, s: str, x: f64, y: f64, size: f64, colour: u32) {
+    let px = std.num.max(size, 1.0).to_u32()
+    let n: u64 = 0
+    for _ch in s.chars() { n += 1 }
+    let step = 0.602 * px.to_f64()
+    let at = x - step * n.to_f64() / 2.0
+    let base = (y + 0.365 * px.to_f64()).to_i64()
+    for letter in s.chars() {
+        let ch: u32 = letter
+        let key = (ch.to_u64() << 16) | px.to_u64()
+        if !c.glyphs.contains(key) {
+            let g = make_glyph(c.font, ch, px.to_f32(), mut c.scratch) catch {
+                _ => Glyph { wide: 0, tall: 0, left: 0, top: 0, step: 0.0, cover: [] }
+            }
+            c.glyphs.insert(key, move g)
+        }
+        if c.glyphs.get_view(key) is .Some(g) {
+            let gx = (at + 0.5).to_i64() + g.left
+            let gy = base - g.top
+            for row in 0..g.tall {
+                let py = gy + row.to_i64()
+                if py < 0 || py >= c.tall.to_i64() { continue }
+                for col in 0..g.wide {
+                    let a = g.cover[row * g.wide + col].to_u32()
+                    let qx = gx + col.to_i64()
+                    if a == 0 || qx < 0 || qx >= c.wide.to_i64() { continue }
+                    let i = (py.to_u64() * c.wide + qx.to_u64()) * 4
+                    c.bytes[i] = mix(c.bytes[i], colour & 255, a)
+                    c.bytes[i + 1] = mix(c.bytes[i + 1], (colour >> 8) & 255, a)
+                    c.bytes[i + 2] = mix(c.bytes[i + 2], colour >> 16, a)
+                }
+            }
+        }
+        at += step
+    }
+}
+
+test "every label can be drawn" {
+    let c = Canvas.new()?
+    let face = text.font.Face.from_bytes(c.font)?
+    for page in [Page.Full, Page.Media, Page.Letters, Page.Symbols] {
+        for k in Layout.of(page).keys {
+            for s in [k.label.clone(), k.upper.clone(), k.more.clone()] {
+                for ch in s.chars() {
+                    let c: u32 = ch
+                    std.test.assert_eq(s, face.glyph_id(c).is_some(), true)
+                }
+            }
+            for s in letters_of(k.more) { assert face.glyph_id(first(capital(s))).is_some() }
+        }
+    }
+}
+
+test "a letter covers what it should" {
+    let c = Canvas.new()?
+    let g = make_glyph(c.font, 'l', 40.0, mut c.scratch)?
+    let sum: u64 = 0
+    for a in g.cover { sum += a.to_u64() }
+    // Filled inside, empty outside.
+    assert sum > 255 * 60
+    assert sum < 255 * 400
+    assert g.cover[0] < 255
+}

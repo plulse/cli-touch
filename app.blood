@@ -1,0 +1,493 @@
+namespace touch
+
+/// Object 1 is the connection itself. The others get numbers as they are made.
+const DISPLAY: u32 = 1
+
+/// The desktop's own objects, 0 if it doesn't have them.
+@derive(Copy)
+pub struct Globals {
+    compositor: u32 = 0
+    shm: u32 = 0
+    seat: u32 = 0
+    viewporter: u32 = 0
+    fractional: u32 = 0
+    outputs: u32 = 0
+    layers: u32 = 0
+    method: u32 = 0
+    panel: u32 = 0
+    fake: u32 = 0
+}
+
+@derive(Copy)
+pub struct Screen {
+    name: u32
+    output: u32
+    info: u32 = 0
+    wide: i32 = 0
+    tall: i32 = 0
+}
+
+/// Two pictures in one piece of shared memory: one on the screen, one to draw in.
+@derive(Copy)
+pub struct Buffer {
+    id: u32 = 0
+    busy: bool = false
+    /// The rows that changed since this one was last drawn.
+    top: u64 = 0
+    end: u64 = 0
+}
+
+@derive(Copy, Eq, Show)
+pub enum Shape { Gone, Keys, Button }
+
+pub struct App {
+    fd: i32
+    out: Out
+    last: u32 = 1
+    g: Globals
+    screens: Vec<Screen> = []
+    /// Started by the desktop as its on-screen keyboard. If not, it is a panel of its own.
+    method: bool
+    context: u32 = 0
+    /// What is on the screen, and what should be.
+    shape: Shape = .Gone
+    want: Shape = .Gone
+    surface: u32 = 0
+    role: u32 = 0
+    viewport: u32 = 0
+    scaler: u32 = 0
+    on: u32 = 0
+    /// In 120ths, as Wayland gives it.
+    scale: u32 = 120
+    wide: i32 = 0
+    tall: i32 = 0
+    ready: bool = false
+    memory: i32 = -1
+    pool: u32 = 0
+    buffers: [Buffer; 2]
+    buffer_wide: u64 = 0
+    buffer_tall: u64 = 0
+    touch: u32 = 0
+    pointer: u32 = 0
+    px: f64 = 0.0
+    py: f64 = 0.0
+    board: Board
+    canvas: Canvas
+    settings: Settings
+    quit: bool = false
+}
+
+pub fn App.id(mut a: App) -> u32 {
+    a.last += 1
+    a.last
+}
+
+/// Sends a message of whole numbers only.
+pub fn App.say(mut a: App, object: u32, opcode: u32, words: [u32]) {
+    a.out.begin(object, opcode)
+    for w in words { a.out.uint(w) }
+    a.out.end()
+}
+
+pub fn App.flush(mut a: App, file: i32 = -1) needs { Sys } fails { std.os.Errno } {
+    if a.out.bytes.len() == 0 { return }
+    send(a.fd, a.out.bytes.view_of(), file)?
+    a.out.bytes.clear()
+}
+
+pub fn App.bind(mut a: App, name: u32, kind: str, version: u32) -> u32 {
+    let id = a.id()
+    a.out.begin(2, 0)
+    a.out.uint(name)
+    a.out.text(kind)
+    a.out.uint(version)
+    a.out.uint(id)
+    a.out.end()
+    id
+}
+
+pub fn App.global(mut a: App, name: u32, kind: str, has: u32) {
+    match kind {
+        "wl_compositor" => a.g.compositor = a.bind(name, kind, 4)
+        "wl_shm" => a.g.shm = a.bind(name, kind, 1)
+        "wl_seat" => if a.g.seat == 0 { a.g.seat = a.bind(name, kind, std.num.min(has, 5)) }
+        "wp_viewporter" => a.g.viewporter = a.bind(name, kind, 1)
+        "wp_fractional_scale_manager_v1" => a.g.fractional = a.bind(name, kind, 1)
+        "zxdg_output_manager_v1" => {
+            a.g.outputs = a.bind(name, kind, std.num.min(has, 3))
+            for i in 0..a.screens.len() { a.ask_size(i) }
+        }
+        "zwlr_layer_shell_v1" => a.g.layers = a.bind(name, kind, 1)
+        "zwp_input_method_v1" => if a.method { a.g.method = a.bind(name, kind, 1) }
+        "zwp_input_panel_v1" => if a.method { a.g.panel = a.bind(name, kind, 1) }
+        "org_kde_kwin_fake_input" => if has >= 4 {
+            a.g.fake = a.bind(name, kind, std.num.min(has, 6))
+            a.out.begin(a.g.fake, 0)
+            a.out.text("CLI Touch")
+            a.out.text("An on-screen keyboard types")
+            a.out.end()
+        }
+        "wl_output" => {
+            let output = a.bind(name, kind, 1)
+            a.screens.push(Screen { name, output })
+            if a.g.outputs != 0 { a.ask_size(a.screens.len() - 1) }
+        }
+        _ => ()
+    }
+}
+
+pub fn App.ask_size(mut a: App, i: u64) {
+    if a.screens[i].info != 0 { return }
+    let id = a.id()
+    a.screens[i].info = id
+    a.say(a.g.outputs, 1, [id, a.screens[i].output])
+}
+
+/// The screen the keyboard is on, or the first one until that is known.
+pub fn App.screen(a: App) -> Option<Screen> {
+    for s in a.screens { if s.output == a.on && s.wide > 0 { return .Some(s) } }
+    for s in a.screens { if s.wide > 0 { return .Some(s) } }
+    .None
+}
+
+/// How tall the keyboard is: keys about as tall as they are wide, but never more than half of the screen.
+pub fn keys_tall(rows: u32, wide: i32, tall: i32, units: u32, size: u32) -> i32 {
+    let key = wide.to_f64() / (units.to_f64() / 4.0)
+    let natural = key * if units > 40 { 0.82 } else { 0.72 } * rows.to_f64()
+    let share = tall.to_f64() * 0.4
+    let h = std.num.min(natural, share) * size.to_f64() / 100.0
+    std.num.clamp(h, rows.to_f64() * 30.0, std.num.max(rows.to_f64() * 30.0, tall.to_f64() * 0.55)).to_i32()
+}
+
+const BUTTON: i32 = 56
+
+pub fn App.size_now(a: App) -> Option<(i32, i32)> {
+    if a.want == .Button { return .Some((BUTTON, BUTTON)) }
+    let .Some(s) = a.screen() else { return .None }
+    .Some((s.wide, keys_tall(a.board.layout.rows, s.wide, s.tall, a.board.layout.wide, a.settings.size)))
+}
+
+/// Takes the window away.
+pub fn App.close_window(mut a: App) {
+    if a.surface == 0 { return }
+    if a.scaler != 0 { a.say(a.scaler, 0, []) }
+    if a.viewport != 0 { a.say(a.viewport, 0, []) }
+    // The input panel's own object can't be destroyed, and goes with the window.
+    if !a.method { a.say(a.role, 7, []) }
+    a.say(a.surface, 0, [])
+    a.surface = 0
+    a.role = 0
+    a.viewport = 0
+    a.scaler = 0
+    a.ready = false
+    a.shape = .Gone
+}
+
+pub fn App.open_window(mut a: App) {
+    let .Some(size) = a.size_now() else { return }
+    a.wide = size.0
+    a.tall = size.1
+    a.surface = a.id()
+    a.say(a.g.compositor, 0, [a.surface])
+    if a.g.viewporter != 0 {
+        a.viewport = a.id()
+        a.say(a.g.viewporter, 1, [a.viewport, a.surface])
+        if a.g.fractional != 0 {
+            a.scaler = a.id()
+            a.say(a.g.fractional, 1, [a.scaler, a.surface])
+        }
+    }
+    a.role = a.id()
+    if a.method {
+        a.say(a.g.panel, 0, [a.role, a.surface])
+        let output = if a.screen() is .Some(s) { s.output } else { 0 }
+        a.say(a.role, 0, [output, 0])
+        a.ready = true
+    } else {
+        a.out.begin(a.g.layers, 0)
+        a.out.uint(a.role)
+        a.out.uint(a.surface)
+        a.out.uint(0)
+        // Above full-screen windows too.
+        a.out.uint(3)
+        a.out.text("cli-touch")
+        a.out.end()
+        a.place_layer()
+        a.say(a.surface, 6, [])
+    }
+    a.shape = a.want
+    a.board.fresh = true
+}
+
+/// Along the bottom with room kept for it, or a small button in the corner. It never takes the keyboard from a window.
+pub fn App.place_layer(mut a: App) {
+    let keys = a.want == .Keys
+    a.say(a.role, 0, [if keys { 0 } else { BUTTON.to_u32() }, a.tall.to_u32()])
+    a.say(a.role, 1, [if keys { 14 } else { 10 }])
+    a.say(a.role, 2, [if keys { a.tall.to_u32() } else { 0 }])
+    if !keys { a.say(a.role, 3, [0, 8, 8, 0]) }
+    a.say(a.role, 4, [0])
+}
+
+/// Makes what is on the screen what it should be.
+pub fn App.settle(mut a: App) {
+    if a.shape != a.want {
+        a.close_window()
+        if a.want != .Gone { a.open_window() }
+        return
+    }
+    if a.shape != .Keys { return }
+    let .Some(size) = a.size_now() else { return }
+    if size.0 == a.wide && size.1 == a.tall { return }
+    a.tall = size.1
+    if a.method { a.wide = size.0 } else {
+        a.ready = false
+        a.place_layer()
+        a.say(a.surface, 6, [])
+    }
+    a.board.fresh = true
+}
+
+pub fn App.pixels(a: App, n: i32) -> u64 {
+    // Without a way to scale finely, one point is one pixel.
+    if a.viewport == 0 { return n.to_u64() }
+    (n.to_u64() * a.scale.to_u64() + 60) / 120
+}
+
+/// Makes room for two pictures of this size.
+pub fn App.make_buffers(mut a: App, wide: u64, tall: u64) needs { Sys, std.mem.Arena } fails { std.os.Errno, std.Malformed } {
+    for b in a.buffers { if b.id != 0 { a.say(b.id, 0, []) } }
+    if a.pool != 0 { a.say(a.pool, 1, []) }
+    if a.memory >= 0 { let _ = Sys.close(a.memory) }
+    let bytes = wide * tall * 4
+    a.memory = Sys.memfd_create(std.ffi.CStr.from_str("cli-touch")?, 1)?
+    let _ = Sys.ftruncate(a.memory, (bytes * 2).to_i64())?
+    a.flush()?
+    a.pool = a.id()
+    a.say(a.g.shm, 0, [a.pool, (bytes * 2).to_u32()])
+    a.flush(a.memory)?
+    for i in 0..2 {
+        let id = a.id()
+        // Format 1: no see-through parts.
+        a.say(a.pool, 0, [id, (bytes * i).to_u32(), wide.to_u32(), tall.to_u32(), (wide * 4).to_u32(), 1])
+        a.buffers[i] = Buffer { id, top: 0, end: tall }
+    }
+    a.buffer_wide = wide
+    a.buffer_tall = tall
+}
+
+pub fn App.draw(mut a: App) needs { Sys, std.mem.Arena } fails { std.os.Errno, std.Malformed } {
+    if !a.ready || a.surface == 0 { return }
+    if !a.board.fresh && a.board.dirty.is_empty() { return }
+    let wide = a.pixels(a.wide)
+    let tall = a.pixels(a.tall)
+    if wide == 0 || tall == 0 { return }
+    if wide != a.buffer_wide || tall != a.buffer_tall {
+        a.make_buffers(wide, tall)?
+        a.board.fresh = true
+    }
+    // Both pictures are in use, so wait until the desktop gives one back.
+    let at: u64 = if !a.buffers[0].busy { 0 } else if !a.buffers[1].busy { 1 } else { return }
+    a.canvas.resize(wide, tall)
+    let top = tall
+    let end: u64 = 0
+    if a.shape == .Button {
+        draw_button(mut a.canvas)
+        top = 0
+        end = tall
+    } else if a.board.fresh {
+        a.board.draw(mut a.canvas)
+        top = 0
+        end = tall
+    } else {
+        for k in a.board.dirty {
+            a.board.draw_key(k, mut a.canvas)
+            let p = a.board.place(k, a.canvas)
+            top = std.num.min(top, p.y.to_u64())
+            end = std.num.max(end, std.num.min((p.y + p.h).to_u64(), tall))
+        }
+    }
+    a.board.fresh = false
+    a.board.dirty.clear()
+    for i in 0..2 {
+        a.buffers[i].top = std.num.min(a.buffers[i].top, top)
+        a.buffers[i].end = std.num.max(a.buffers[i].end, end)
+    }
+    let from = a.buffers[at].top * wide * 4
+    let to = a.buffers[at].end * wide * 4
+    let base = wide * tall * 4 * at
+    let done = from
+    while done < to {
+        let n = Sys.pwrite(a.memory, a.canvas.bytes.view_of()[done..to], (base + done).to_i64())?
+        if n <= 0 { break }
+        done += n.to_u64()
+    }
+    a.buffers[at].top = tall
+    a.buffers[at].end = 0
+    a.buffers[at].busy = true
+    if a.viewport != 0 { a.say(a.viewport, 2, [a.wide.to_u32(), a.tall.to_u32()]) }
+    if a.method {
+        // The desktop places the keyboard by the part of it that takes touches.
+        let area = a.id()
+        a.say(a.g.compositor, 1, [area])
+        a.say(area, 1, [0, 0, a.wide.to_u32(), a.tall.to_u32()])
+        a.say(a.surface, 5, [area])
+        a.say(area, 0, [])
+    }
+    a.say(a.surface, 1, [a.buffers[at].id, 0, 0])
+    a.say(a.surface, 9, [0, top.to_u32(), wide.to_u32(), (std.num.max(end, top) - top).to_u32()])
+    a.say(a.surface, 6, [])
+}
+
+priv fn draw_button(mut c: Canvas) {
+    let w = c.wide.to_i64()
+    let h = c.tall.to_i64()
+    c.fill(0, 0, w, h, BLACK)
+    c.frame(0, 0, w, h, std.num.max(2, w / 24), GREEN)
+    c.text(">_", w.to_f64() / 2.0, h.to_f64() / 2.0, w.to_f64() * 0.42, GREEN)
+}
+
+/// Sends what the keys said on to the desktop, as if from a real keyboard.
+pub fn App.type_out(mut a: App) {
+    for i in 0..a.board.out.len() {
+        let o = a.board.out[i]
+        match o {
+            .Key(code, down) => a.say(a.g.fake, 10, [code, if down { 1 } else { 0 }])
+            .Char(c) => {
+                let sym = if c < 0x100 { c } else { 0x01000000 + c }
+                a.say(a.g.fake, 12, [sym, 1])
+                a.say(a.g.fake, 12, [sym, 0])
+            }
+        }
+    }
+    a.board.out.clear()
+}
+
+pub fn App.touch_down(mut a: App, id: i32, x: f64, y: f64, now: u64) {
+    if a.shape == .Button {
+        a.want = .Keys
+        return
+    }
+    if a.shape != .Keys { return }
+    a.board.down(id, a.across(x), a.rows_down(y), now)
+}
+
+pub fn App.across(a: App, x: f64) -> f64 { x / a.wide.to_f64() * a.board.layout.wide.to_f64() }
+
+pub fn App.rows_down(a: App, y: f64) -> f64 { y / a.tall.to_f64() * a.board.layout.rows.to_f64() }
+
+/// The mouse and a pen work as one more finger.
+const MOUSE: i32 = 100000
+
+pub fn App.event(mut a: App, m: In, now: u64) needs { std.sys.Stdio } {
+    let o = m.object
+    if o == DISPLAY {
+        if m.opcode == 0 {
+            std.sys.Stdio.eprintln("cli-touch: the desktop says: ${m.text(2)}")
+            a.quit = true
+        }
+        return
+    }
+    if o == 2 {
+        if m.opcode == 0 {
+            let kind = m.text(1)
+            let after = 2 + (kind.len() + 4) / 4
+            a.global(m.uint(0), kind, m.uint(after))
+        } else {
+            let gone = m.uint(0)
+            a.screens.retain { s => s.name != gone }
+        }
+        return
+    }
+    if o == a.g.seat && m.opcode == 0 {
+        let has = m.uint(0)
+        if (has & 4) != 0 && a.touch == 0 {
+            a.touch = a.id()
+            a.say(o, 2, [a.touch])
+        }
+        if (has & 1) != 0 && a.pointer == 0 {
+            a.pointer = a.id()
+            a.say(o, 0, [a.pointer])
+        }
+        // A touchscreen can be unplugged and come back, and then it needs asking for again.
+        if (has & 4) == 0 { a.touch = 0 }
+        if (has & 1) == 0 { a.pointer = 0 }
+        return
+    }
+    if o == a.touch && o != 0 {
+        match m.opcode {
+            0 => if m.uint(2) == a.surface { a.touch_down(m.int(3), m.fixed(4), m.fixed(5), now) }
+            1 => a.board.up(m.int(2), now)
+            2 => a.board.move_to(m.int(1), a.across(m.fixed(2)))
+            // The desktop took the touches for a gesture of its own.
+            4 => a.board.release()
+            _ => ()
+        }
+        return
+    }
+    if o == a.pointer && o != 0 {
+        match m.opcode {
+            0 => {
+                a.px = m.fixed(2)
+                a.py = m.fixed(3)
+            }
+            1 => a.board.up(MOUSE, now)
+            2 => {
+                a.px = m.fixed(1)
+                a.py = m.fixed(2)
+                a.board.move_to(MOUSE, a.across(a.px))
+            }
+            3 => if m.uint(2) == 0x110 {
+                if m.uint(3) == 1 { a.touch_down(MOUSE, a.px, a.py, now) } else { a.board.up(MOUSE, now) }
+            }
+            _ => ()
+        }
+        return
+    }
+    if o == a.surface && o != 0 {
+        if m.opcode == 0 { a.on = m.uint(0) }
+        return
+    }
+    if o == a.scaler && o != 0 {
+        if m.uint(0) != a.scale && m.uint(0) >= 30 {
+            a.scale = m.uint(0)
+            a.board.fresh = true
+        }
+        return
+    }
+    if o == a.role && o != 0 && !a.method {
+        if m.opcode == 0 {
+            a.say(o, 6, [m.uint(0)])
+            if m.int(1) > 0 { a.wide = m.int(1) }
+            if m.int(2) > 0 { a.tall = m.int(2) }
+            a.ready = true
+            a.board.fresh = true
+        } else { a.close_window() }
+        return
+    }
+    if o == a.g.method && o != 0 {
+        if m.opcode == 0 {
+            a.context = m.uint(0)
+            a.want = .Keys
+        } else {
+            a.say(m.uint(0), 0, [])
+            a.context = 0
+            a.board.release()
+            a.want = .Gone
+        }
+        return
+    }
+    if o == a.context && o != 0 {
+        // The desktop says what kind of text it is each time it wants the keyboard, so this also brings it back after Hide.
+        if m.opcode == 2 { a.want = .Keys }
+        return
+    }
+    for i in 0..a.screens.len() {
+        if a.screens[i].info == o && m.opcode == 1 {
+            a.screens[i].wide = m.int(0)
+            a.screens[i].tall = m.int(1)
+            return
+        }
+    }
+    for i in 0..2 { if a.buffers[i].id == o && o != 0 { a.buffers[i].busy = false } }
+}

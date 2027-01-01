@@ -1,0 +1,12 @@
+/// An on-screen keyboard for KDE Plasma on Wayland. It speaks Wayland by itself and links nothing but the C library.
+Package {
+    name: "touch"
+    version: "0.1.0"
+    entry: "touch.main"
+    caps: [.Env, .Fs, .Stdio, .Clock]
+    deps: [Dep { name: "text.font", source: .Blood }]
+    ffi: Ffi { symbols: [
+        "socket", "connect", "bind", "listen", "accept", "sendmsg", "recv", "pwrite",
+        "memfd_create", "ftruncate", "poll", "close", "unlink", "memchr",
+    ] }
+}

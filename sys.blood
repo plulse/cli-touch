@@ -1,0 +1,112 @@
+namespace touch
+
+/// The C library calls that Blood's standard library doesn't offer: sending a file with a message, and memory as a file.
+pub extern service Sys {
+    fn socket(domain: i32, kind: i32, protocol: i32) -> i32 fails { std.os.Errno } = "socket"
+    fn connect(fd: i32, addr: SockAddr, len: u32) -> i32 fails { std.os.Errno } = "connect"
+    fn bind(fd: i32, addr: SockAddr, len: u32) -> i32 fails { std.os.Errno } = "bind"
+    fn listen(fd: i32, backlog: i32) -> i32 fails { std.os.Errno } = "listen"
+    fn accept(fd: i32, addr: u64, len: u64) -> i32 fails { std.os.Errno } = "accept"
+    fn sendmsg(fd: i32, msg: Msg, flags: i32) -> i64 fails { std.os.Errno } = "sendmsg"
+    fn recv(fd: i32, mut into: [u8], flags: i32) -> i64 fails { std.os.Errno } = "recv"
+    fn pwrite(fd: i32, bytes: [u8], offset: i64) -> i64 fails { std.os.Errno } = "pwrite"
+    fn memfd_create(name: std.ffi.CStr, flags: u32) -> i32 fails { std.os.Errno } = "memfd_create"
+    fn ftruncate(fd: i32, size: i64) -> i32 fails { std.os.Errno } = "ftruncate"
+    fn poll(mut fds: Polls, n: u64, timeout: i32) -> i32 fails { std.os.Errno } = "poll"
+    fn close(fd: i32) -> i32 = "close"
+    fn unlink(path: std.ffi.CStr) -> i32 = "unlink"
+    /// Finds the first byte of `b` that is `c`. Looking for the first one gives the address of `b` itself.
+    priv fn memchr(@ptr b: [u8], c: i32, n: u64) -> Option<std.ffi.Ptr<u8>> = "memchr"
+}
+
+@repr(C) @derive(Copy)
+pub struct Poll {
+    fd: i32
+    events: i16
+    revents: i16
+}
+
+@repr(C) @derive(Copy)
+pub struct Polls { items: [Poll; 2] }
+
+@repr(C) @derive(Copy)
+pub struct SockAddr { bytes: [u8; 110] }
+
+/// `struct msghdr` with its one piece of data and its control message, for 64-bit Linux.
+@repr(C) @derive(Copy)
+pub struct Msg {
+    name: u64 = 0
+    name_len: u32 = 0
+    pad: u32 = 0
+    parts: u64
+    parts_len: u64 = 1
+    control: u64
+    control_len: u64
+    flags: i32 = 0
+    pad2: i32 = 0
+}
+
+priv fn keep<T>(_v: T) {}
+
+priv fn address(b: [u8]) -> u64 needs { Sys } {
+    if Sys.memchr(b, b[0].to_i32(), 1) is .Some(p) { p.raw() } else { 0 }
+}
+
+fn sock_addr(path: str) -> SockAddr {
+    let a = SockAddr { bytes: [0; 110] }
+    a.bytes[0] = 1
+    for i in 0..std.num.min(path.len(), 107) { a.bytes[i + 2] = path.byte(i) }
+    a
+}
+
+fn open_socket(path: str) -> i32 needs { Sys } fails { std.os.Errno } {
+    // A stream that other programs don't inherit.
+    let fd = Sys.socket(1, 1 | 0x80000, 0)?
+    let _ = Sys.connect(fd, sock_addr(path), 110) catch {
+        e => {
+            let _ = Sys.close(fd)
+            fail e
+        }
+    }
+    fd
+}
+
+/// Sends all of `b`, with the file `file` beside its first byte if it isn't -1.
+fn send(fd: i32, b: [u8], file: i32) needs { Sys } fails { std.os.Errno } {
+    let at: u64 = 0
+    let extra = file
+    while at < b.len {
+        let part = std.bytes.Bytes.new()
+        part.push_u64_le(address(b[at..b.len]))
+        part.push_u64_le(b.len - at)
+        let control = std.bytes.Bytes.new()
+        control.push_u64_le(20)
+        control.push_u32_le(1)
+        control.push_u32_le(1)
+        control.push_u32_le(extra.to_u32())
+        control.push_u32_le(0)
+        let m = Msg {
+            parts: address(part.view_of())
+            control: if extra >= 0 { address(control.view_of()) } else { 0 }
+            control_len: if extra >= 0 { 24 } else { 0 }
+        }
+        // 0x4000: a closed connection is an error and not a signal.
+        let n = Sys.sendmsg(fd, m, 0x4000) catch { e => if e.code == std.os.EINTR { 0 } else { fail e } }
+        keep(part)
+        keep(control)
+        keep(b)
+        if n > 0 {
+            at += n.to_u64()
+            extra = -1
+        }
+    }
+}
+
+test "an address is the buffer's own" {
+    provide { Sys } {
+        let b: Vec<u8> = Vec.filled(40, 0)
+        let a = address(b.view_of())
+        assert a != 0
+        assert address(b.view_of()[8..40]) == a + 8
+    }
+}

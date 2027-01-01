@@ -1,0 +1,98 @@
+namespace touch
+
+/// Wayland messages as bytes: an object, a size with an opcode, then 32-bit words.
+pub struct Out {
+    bytes: std.bytes.Bytes
+    start: u64 = 0
+}
+
+pub fn Out.new() -> Out { Out { bytes: std.bytes.Bytes.new() } }
+
+/// Starts a message. `end` fills in its size.
+pub fn Out.begin(mut o: Out, object: u32, opcode: u32) {
+    o.start = o.bytes.len()
+    o.bytes.push_u32_le(object)
+    o.bytes.push_u32_le(opcode)
+}
+
+pub fn Out.uint(mut o: Out, v: u32) { o.bytes.push_u32_le(v) }
+
+pub fn Out.int(mut o: Out, v: i32) { o.bytes.push_u32_le(v.to_u32()) }
+
+/// Text with its length, a zero, and zeros up to a whole word.
+pub fn Out.text(mut o: Out, s: str) {
+    o.bytes.push_u32_le((s.len() + 1).to_u32())
+    o.bytes.push_str(s)
+    o.bytes.push_byte(0)
+    while o.bytes.len() % 4 != 0 { o.bytes.push_byte(0) }
+}
+
+pub fn Out.end(mut o: Out) {
+    let size = o.bytes.len() - o.start
+    let at = o.bytes.slice_mut(o.start + 6, o.start + 8)
+    at[0] = (size % 256).to_u8()
+    at[1] = (size / 256).to_u8()
+}
+
+priv fn u32_at(b: [u8], at: u64) -> u32 {
+    b[at].to_u32() | (b[at + 1].to_u32() << 8) | (b[at + 2].to_u32() << 16) | (b[at + 3].to_u32() << 24)
+}
+
+/// One message from the desktop. Missing words read as 0, so that a short message can't stop the keyboard.
+pub struct In {
+    object: u32
+    opcode: u32
+    body: Vec<u8>
+}
+
+pub fn In.uint(m: In, word: u64) -> u32 {
+    if (word + 1) * 4 <= m.body.len() { u32_at(m.body, word * 4) } else { 0 }
+}
+
+pub fn In.int(m: In, word: u64) -> i32 { m.uint(word).to_i32() }
+
+/// A position with 8 bits after the point.
+pub fn In.fixed(m: In, word: u64) -> f64 { m.int(word).to_f64() / 256.0 }
+
+pub fn In.text(m: In, word: u64) -> str {
+    let n = m.uint(word).to_u64()
+    let from = (word + 1) * 4
+    if n == 0 || from + n > m.body.len() { return "" }
+    std.text.from_utf8_slice(m.body[from..from + n - 1]) catch { _ => "" }
+}
+
+/// The whole message that starts at `at`, if all of it is there.
+priv fn next_message(b: [u8], at: u64) -> Option<In> {
+    if at + 8 > b.len { return .None }
+    let head = u32_at(b, at + 4)
+    let size = (head >> 16).to_u64()
+    if size < 8 || at + size > b.len { return .None }
+    .Some(In { object: u32_at(b, at), opcode: head & 0xffff, body: b[at + 8..at + size].to_vec() })
+}
+
+test "a message is written and read back" {
+    let o = Out.new()
+    o.begin(7, 3)
+    o.uint(42)
+    o.text("wl_shm")
+    o.int(-5)
+    o.end()
+    let .Some(m) = next_message(o.bytes.view_of(), 0) else {
+        assert false
+        return
+    }
+    assert m.object == 7
+    assert m.opcode == 3
+    assert m.uint(0) == 42
+    assert m.text(1) == "wl_shm"
+    assert m.int(4) == -5
+    assert m.uint(99) == 0
+}
+
+test "half a message waits" {
+    let o = Out.new()
+    o.begin(7, 3)
+    o.uint(42)
+    o.end()
+    assert next_message(o.bytes.view_of()[0..10], 0).is_none()
+}
