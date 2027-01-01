@@ -19,12 +19,22 @@ Its two settings, the size and the page, are in `~/.config/cli-touch`. It has no
 
 ## Installing
 
-Download `cli-touch-<version>.tar.gz` from [Releases](https://github.com/plulse/cli-touch/releases/latest), then:
+**With pacman, on CachyOS and Arch.** From the first version after 0.1.0. Trust this project's key, then add its package source. After that, `sudo pacman -Syu` keeps it up to date.
+
+    curl -LO https://github.com/plulse/cli-touch/releases/latest/download/cli-touch.asc
+    sudo pacman-key --add cli-touch.asc
+    sudo pacman-key --lsign-key B1D370D3A109AC1492DE50FEA858CEC68858CA13
+    printf '\n[cli-touch]\nSigLevel = Required\nServer = https://github.com/plulse/cli-touch/releases/latest/download\n' | sudo tee -a /etc/pacman.conf
+    sudo pacman -Syu cli-touch
+
+If it was installed from the download below before, run `cli-touch/install.sh remove` first, because that copy would be used instead. Then choose CLI Touch again in System Settings.
+
+**From the download, without a password.** Get `cli-touch-<version>.tar.gz` from [Releases](https://github.com/plulse/cli-touch/releases/latest), then:
 
     tar xf cli-touch-*.tar.gz
     cli-touch/install.sh
 
-It installs for you only, in `~/.local`, and needs no password. To update, do the same with the newer file. `cli-touch/install.sh remove` takes it away.
+It installs for you only, in `~/.local`. To update, do the same with the newer file. `cli-touch/install.sh remove` takes it away.
 
 GitHub builds each release and signs a statement of which code it came from. To check that: `gh attestation verify cli-touch-*.tar.gz --repo plulse/cli-touch`.
 

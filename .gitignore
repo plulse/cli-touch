@@ -1,3 +1,9 @@
 cli-touch
 .blood/
 dist/
+/packaging/arch/*
+!/packaging/arch/PKGBUILD
+/shots/
+pacman.key
+signing-key.txt
+__pycache__/

@@ -1,0 +1,94 @@
+# Builds the downloads, installs them on Arch, and types with them on a virtual Plasma. A release publishes the files that passed here.
+name: Desktop
+on:
+  push:
+    branches: ['**']
+    paths: ['**.blood', package.lock, cli-touch.desktop, install.sh, 'packaging/**', 'tools/desktop/**', tools/pack.sh, .github/workflows/desktop.yml]
+  workflow_dispatch:
+  workflow_call:
+    secrets:
+      # Only a release has it. Otherwise a key is made for the test and thrown away.
+      SIGNING_KEY:
+        required: false
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - name: Install Blood
+        run: |
+          set -eu
+          curl -fsSL https://raw.githubusercontent.com/anomalyco/blood/v0.0.30/tools/install/install.sh -o "$RUNNER_TEMP/install.sh"
+          sh "$RUNNER_TEMP/install.sh" --version 0.0.30
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+      - name: Build, pack and install it
+        run: |
+          set -eu
+          V=$(sed -n 's/^ *version[ :=]*"\([0-9.]*\)".*/\1/p' package.blood | head -1)
+          [ -n "$V" ] || { echo "::error::No version in package.blood."; exit 1; }
+          [ "$(grep -m1 '^## ' CHANGELOG.md)" = "## $V" ] || { echo "::error::CHANGELOG.md doesn't start with $V."; exit 1; }
+          BLOOD_CPU=generic blood build -o cli-touch
+          tools/pack.sh "$V"
+          # Installed from the package, as people will do it.
+          mkdir "$RUNNER_TEMP/try"
+          tar xzf "dist/cli-touch-$V.tar.gz" -C "$RUNNER_TEMP/try"
+          "$RUNNER_TEMP/try/cli-touch/install.sh"
+          said=$("$HOME/.local/bin/cli-touch" version)
+          echo "$said"
+          case "$said" in *"$V"*) ;; *) echo "::error::The program says $said, not $V."; exit 1 ;; esac
+          libs=$(readelf -d cli-touch | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | xargs)
+          # libm is the maths part of the C library.
+          for l in $libs; do case $l in libc.so.6|libm.so.6) ;; *) echo "::error::It links more than the C library: $libs"; exit 1 ;; esac; done
+          cat dist/SHA256SUMS
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: built
+          path: |
+            cli-touch
+            dist
+
+  plasma:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: built
+      - name: Start Arch, with a pretend graphics card for KWin
+        run: |
+          set -eu
+          sudo modprobe vgem 2>/dev/null || { sudo apt-get update -qq; sudo apt-get install -qq -y "linux-modules-extra-$(uname -r)" >/dev/null; sudo modprobe vgem; }
+          # KWin doesn't start without SYS_NICE.
+          docker run -d --init --name arch --cap-add SYS_NICE --device /dev/dri -v "$PWD:/w" -w /w archlinux:latest sleep infinity
+          docker exec arch pacman -Syu --noconfirm --needed base-devel kwin kwrite foot spectacle python ttf-dejavu
+      - name: Make the package, sign it and install it
+        env:
+          SIGNING_KEY: ${{ secrets.SIGNING_KEY }}
+        run: docker exec -e SIGNING_KEY arch packaging/arch.sh
+      - name: Type with it on a virtual Plasma
+        run: |
+          docker exec arch pacman -Q kwin
+          docker exec arch sh -c 'tools/desktop/run.sh shots dist/cli-touch-*.tar.gz'
+      - name: Small copies of the pictures
+        if: always()
+        continue-on-error: true
+        run: pip install --quiet --break-system-packages pillow==13.0.0 && python3 tools/desktop/pictures.py print
+      - if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: plasma-pictures
+          path: shots
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: release
+          path: dist

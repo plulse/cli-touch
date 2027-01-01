@@ -1,0 +1,24 @@
+# Packs the cli-touch that is built in the checkout this file is in, so that every download holds the same program:
+# BLOOD_CPU=generic blood build -o cli-touch && cd packaging/arch && makepkg
+pkgname=cli-touch
+pkgver=0.1.0
+pkgrel=1
+pkgdesc='On-screen keyboard for KDE Plasma on Wayland, in a terminal style'
+arch=(x86_64)
+url='https://github.com/plulse/cli-touch'
+license=('MIT AND Bitstream-Vera')
+depends=(glibc)
+optdepends=('kwin: the desktop it is made for')
+options=(!strip !debug)
+
+pkgver() {
+    sed -n 's/^ *version: "\(.*\)"/\1/p' "$startdir/../../package.blood" | head -1
+}
+
+package() {
+    cd "$startdir/../.."
+    install -Dm755 cli-touch "$pkgdir/usr/bin/cli-touch"
+    install -Dm644 cli-touch.desktop "$pkgdir/usr/share/applications/cli-touch.desktop"
+    install -Dm644 LICENSE "$pkgdir/usr/share/licenses/$pkgname/LICENSE"
+    install -Dm644 licences/Hack.md "$pkgdir/usr/share/licenses/$pkgname/Hack.md"
+}
